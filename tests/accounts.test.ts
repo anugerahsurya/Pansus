@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Algorithm, hash } from '@node-rs/argon2'
 import { Monitoring } from '../apps/api/src/monitoring'
 import { Records, type Store } from '../apps/api/src/store'
-import type { User } from '../apps/api/src/model'
+import type { Dashboard, Release, User } from '../apps/api/src/model'
 
 test('izin Superadmin mengikuti kebijakan satker dan perubahan kata sandi mengakhiri sesi lain', async () => {
   const records = new Records(new Map())
@@ -50,4 +50,61 @@ test('izin Superadmin mengikuti kebijakan satker dan perubahan kata sandi mengak
   await assert.rejects(monitoring.login(member.email, firstPassword, 'test'), { status: 401 })
   const signedIn = await monitoring.login(member.email, secondPassword, 'test')
   assert.equal(signedIn.user.name, 'Nama baru')
+})
+
+test('katalog hanya menampilkan rilis yang dapat dibuka akun tersebut', async () => {
+  const records = new Records(new Map())
+  const store: Store = { read: async action => action(records), write: async action => action(records) }
+  const password = 'AkunKatalog!2026'
+  const passwordHash = await hash(password, { algorithm: Algorithm.Argon2id })
+  for (const [id, role] of [['admin', 'admin'], ['reader', 'reader'], ['other', 'reader'], ['operator', 'operator']] as const) {
+    records.put<User>(`user:${id}`, { id, role, tenant: 'sumbar', email: `${id}@demo.test`, name: id, hash: passwordHash })
+  }
+  const monitoring = new Monitoring(store)
+  const login = async (id: string) => ({ session: (await monitoring.login(`${id}@demo.test`, password, 'test')).session })
+  const admin = await login('admin')
+  const reader = await login('reader')
+  const other = await login('other')
+  const seed = async (slug: string, visibility: Dashboard['visibility'], demo = false) => {
+    const { id } = await monitoring.create(admin, 'custom', slug)
+    const dashboard = records.get<Dashboard>(`dashboard:${id}`)!
+    const release: Release = { id: 'release', definition: dashboard.draft, snapshotId: 'snapshot', date: '2026-11-20', time: '22:28', version: 1, createdAt: '2026-11-20T15:28:00Z' }
+    records.put(`release:${id}:${release.id}`, release)
+    records.put(`dashboard:${id}`, { ...dashboard, slug, visibility, demo, activeRelease: release.id, releaseIds: [release.id] })
+    return { id, revision: dashboard.draftRevision }
+  }
+  await seed('contoh', 'public', true)
+  await seed('publik', 'public')
+  await seed('langsung', 'direct')
+  const invited = await seed('undangan', 'invite')
+  const grant = await monitoring.grant(admin, invited.id, 'reader@demo.test')
+  const linked = await seed('tautan', 'link')
+  const share = await monitoring.grant(admin, linked.id)
+  const linkSession = await monitoring.exchange(share.slug, share.secret!, 'test')
+  const archived = await seed('arsip', 'public')
+  await monitoring.archive(admin, archived.id, archived.revision)
+  const draft = await monitoring.create(admin, 'custom', 'Draf')
+  await monitoring.operators(admin, draft.id, 'operator', true)
+  const operator = await login('operator')
+  assert.equal((await monitoring.studio(operator))[0].id, draft.id)
+  await assert.rejects(monitoring.setTrashed(operator, draft.id, true, 1), { status: 403 })
+  await monitoring.setTrashed(admin, draft.id, true, 1)
+  assert.ok((await monitoring.studio(admin)).find(item => item.id === draft.id)?.trashedAt)
+  assert.deepEqual(await monitoring.studio(operator), [])
+  await assert.rejects(monitoring.detail(admin, draft.id), { status: 404 })
+  await assert.rejects(monitoring.setTrashed(admin, draft.id, false, 1), { status: 409 })
+  await monitoring.setTrashed(admin, draft.id, false, 2)
+  assert.equal((await monitoring.studio(operator))[0].id, draft.id)
+
+  const list = async (credentials: typeof admin) => (await monitoring.catalog(credentials)).map(item => item.slug)
+  assert.deepEqual(await list(admin), ['contoh', 'langsung', 'publik', 'tautan', 'undangan'])
+  assert.deepEqual(await list(reader), ['contoh', 'publik', 'undangan'])
+  assert.deepEqual(await list(other), ['contoh', 'publik'])
+  const shared = { ...other, shared: linkSession.value }
+  assert.deepEqual(await list(shared), ['contoh', 'publik', 'tautan'])
+  await monitoring.revoke(admin, invited.id, grant.id)
+  await monitoring.revoke(admin, linked.id, share.id)
+  assert.deepEqual(await list(reader), ['contoh', 'publik'])
+  assert.deepEqual(await list(shared), ['contoh', 'publik'])
+  await assert.rejects(monitoring.catalog({}), { status: 401 })
 })

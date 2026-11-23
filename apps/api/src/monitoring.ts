@@ -28,7 +28,7 @@ const sessionKey = (session: string) => 'session:' + hash(session)
 const userKey = (id: string) => 'user:' + id
 const hasPersonalRows = (definition: Definition) => definition.datasets.some(dataset => dataset.grain === 'person')
 function checkPersonalAccess(definition: Definition, visibility: Visibility) {
-  if (hasPersonalRows(definition) && visibility === 'public') fail(422, 'PERSONAL_DATA_REQUIRES_INVITES', 'Dashboard yang memuat progres per orang tidak dapat masuk katalog publik. Gunakan tautan berbagi atau undangan.')
+  if (hasPersonalRows(definition) && visibility === 'public') fail(422, 'PERSONAL_DATA_REQUIRES_INVITES', 'Dashboard yang memuat progres per orang tidak dapat masuk katalog publik. Gunakan tautan langsung, tautan berkode, atau undangan.')
 }
 const reservedSlugs = new Set(['api', 'assets', 'd', 'masuk', 'bagikan', 'katalog', 'template', 'panduan', 'profil', 'pengguna', 'studio', 'render', 'health', 'admin', 'auth', 'share', 'dashboards', 'jobs', 'exports', 'internal'])
 export const slugSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Gunakan huruf kecil, angka, dan tanda hubung (-).').min(3, 'Minimal 3 karakter.').max(60, 'Maksimal 60 karakter.').refine(value => !reservedSlugs.has(value), 'Alamat tautan tersebut dicadangkan oleh sistem.')
@@ -261,9 +261,9 @@ export class Monitoring {
     return snapshot
   }
   authorize(db: Records, credentials: Credentials, dashboard: Dashboard) {
-    if (dashboard.archivedAt || !dashboard.activeRelease) return false
+    if (dashboard.archivedAt || dashboard.trashedAt || !dashboard.activeRelease) return false
     if (dashboard.demo) return !!this.user(db, credentials)
-    if (dashboard.visibility === 'public') return true
+    if (dashboard.visibility === 'public' || dashboard.visibility === 'direct') return true
     const user = this.user(db, credentials)
     if (user && canEdit(db, user, dashboard)) return true
     const active = (grant: Grant) => !grant.expires || grant.expires > Date.now()
@@ -274,13 +274,15 @@ export class Monitoring {
   }
   async catalog(credentials: Credentials) {
     return this.store.read(db => {
-      this.requireUser(db, credentials)
-      return db.list<Dashboard>('dashboard:').filter(dashboard => dashboard.activeRelease && !dashboard.archivedAt && dashboard.visibility === 'public')
-        .map(dashboard => {
-          const release = db.get<Release>(releaseKey(dashboard, dashboard.activeRelease!))!
-          const { title, description, period, satker, theme } = release.definition
-          return { slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time }
-        }).sort((a, b) => Number(b.demo) - Number(a.demo) || b.date.localeCompare(a.date))
+      const user = this.requireUser(db, credentials)
+      return db.list<Dashboard>('dashboard:').flatMap(dashboard => {
+        if (!dashboard.activeRelease || !this.authorize(db, credentials, dashboard)) return []
+        if (dashboard.visibility === 'direct' && !canEdit(db, user, dashboard)) return []
+        const release = db.get<Release>(releaseKey(dashboard, dashboard.activeRelease))
+        if (!release || (dashboard.visibility === 'public' && hasPersonalRows(release.definition))) return []
+        const { title, description, period, satker, theme } = release.definition
+        return [{ slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time }]
+      }).sort((a, b) => byCondition(b, a) || a.title.localeCompare(b.title, 'id-ID'))
     })
   }
 
@@ -321,14 +323,33 @@ export class Monitoring {
   async studio(credentials: Credentials) {
     return this.store.read(db => {
       const user = this.requireUser(db, credentials)
-      return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && canEdit(db, user, dashboard)).map(({ id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt }) => ({ id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt }))
+      return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && (dashboard.trashedAt ? canManage(db, user, dashboard) : canEdit(db, user, dashboard)))
+        .map(({ id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }) =>
+          ({ id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }))
     })
   }
   private protect(db: Records, credentials: Credentials, id: string, manage = false) {
     const user = this.requireUser(db, credentials)
     const dashboard = requireDashboard(db, id)
     if (dashboard.demo || !(manage ? canManage(db, user, dashboard) : canEdit(db, user, dashboard))) fail(403, 'FORBIDDEN', 'Anda tidak punya izin untuk dashboard ini.')
+    if (dashboard.trashedAt) fail(404, 'DASHBOARD_TRASHED', 'Dashboard ada di Sampah Studio. Pulihkan untuk membukanya kembali.')
     return { user, dashboard }
+  }
+  async setTrashed(credentials: Credentials, id: string, trashed: boolean, expected: number) {
+    return this.store.write(db => {
+      const user = this.requireUser(db, credentials)
+      const dashboard = requireDashboard(db, id)
+      if (dashboard.demo || !canManage(db, user, dashboard)) fail(403, 'FORBIDDEN', 'Anda tidak punya izin menghapus atau memulihkan dashboard ini.')
+      if (Boolean(dashboard.trashedAt) === trashed) return { trashedAt: dashboard.trashedAt ?? null }
+      checkRevision(dashboard.draftRevision, expected)
+      dashboard.trashedAt = trashed ? now() : null
+      dashboard.draftRevision++
+      dashboard.activityRevision++
+      dashboard.accessRevision++
+      putDashboard(db, dashboard)
+      audit(db, user.id, trashed ? 'trash' : 'restore', dashboard, {})
+      return { trashedAt: dashboard.trashedAt }
+    })
   }
   async create(credentials: Credentials, template: TemplateId, title?: string) {
     return this.store.write(db => {
@@ -585,7 +606,7 @@ export class Monitoring {
       if (!saved || saved.claim !== claim) return
       const current = requireDashboard(db, job.dashboardId)
       const owner = db.get<User>('user:' + job.owner)
-      if (!owner || !canEdit(db, owner, current)) errors.push({ code: 'FORBIDDEN', message: 'Izin pengelola pada dashboard telah berubah.' })
+      if (!owner || current.trashedAt || !canEdit(db, owner, current)) errors.push({ code: 'FORBIDDEN', message: 'Izin pengelola pada dashboard telah berubah.' })
       else if (current.activityStatus === 'closed') errors.push({ code: 'ACTIVITY_CLOSED', message: 'Kegiatan ditutup sebelum pemeriksaan selesai.' })
       else if (current.activityRevision !== job.activityRevision || current.draftRevision !== job.draftRevision) errors.push({ code: 'REVISION_CONFLICT', message: 'Dashboard berubah. Buat pratinjau ulang untuk data ini.' })
       saved.status = status === 'failed' ? status : errors.length ? 'invalid' : 'ready'
@@ -802,7 +823,7 @@ export class Monitoring {
     return this.store.write(db => {
       const dashboard = db.list<Dashboard>('dashboard:').find(item => item.slug === slug)
       const grant = dashboard?.grants.find(item => item.mode === 'link' && item.hash === hash(secret) && (!item.expires || item.expires > Date.now()))
-      if (!dashboard?.activeRelease || dashboard.archivedAt || dashboard.visibility !== 'link' || !grant) fail(404, 'NOT_FOUND', 'Tautan tidak berlaku atau sudah dicabut.')
+      if (!dashboard?.activeRelease || dashboard.archivedAt || dashboard.trashedAt || !['link', 'direct'].includes(dashboard.visibility) || !grant) fail(404, 'NOT_FOUND', 'Tautan tidak berlaku atau sudah dicabut.')
       db.put<AccessSession>('share:' + hash(value), { dashboardId: dashboard.id, grantId: grant.id, expires: Math.min(Date.now() + duration, grant.expires ?? Infinity) })
       return { value, slug }
     })

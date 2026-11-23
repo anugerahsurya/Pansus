@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Check, CheckCircle2, ClipboardCheck, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Settings, Users } from 'lucide-react'
+import { ArrowRight, Check, CheckCircle2, ClipboardCheck, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Search, Settings, Trash2, Users } from 'lucide-react'
 import type { ReleaseSummary, Visibility } from '../../../packages/contracts/index'
 import { api, conditionDate, type DashboardDetail, type DashboardItem } from './api'
 import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
@@ -27,16 +27,65 @@ export default function Studio() {
 
 function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }) {
   const { data, error, loading, reload } = useData<DashboardItem[]>('/admin/dashboards')
+  const [query, setQuery] = useState('')
+  const [showTrash, setShowTrash] = useState(false)
+  const [selected, setSelected] = useState<DashboardItem>()
+  const [working, setWorking] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [success, setSuccess] = useState('')
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (selected) dialog.current?.showModal() }, [selected])
+
+  const term = query.trim().toLowerCase().replace(/^\//, '')
+  const dashboards = (data ?? []).filter(item => Boolean(item.trashedAt) === showTrash)
+  const shown = dashboards.filter(item => [item.title, item.id, item.slug].some(value => value.toLowerCase().includes(term)))
+  const trashCount = (data ?? []).filter(item => item.trashedAt).length
+  async function move(item: DashboardItem, trashed: boolean) {
+    setWorking(true); setActionError(''); setSuccess('')
+    try {
+      await api(`/admin/dashboards/${item.id}/trash`, 'PATCH', { trashed, expectedRevision: item.draftRevision })
+      dialog.current?.close()
+      setSuccess(trashed ? 'Dashboard dipindahkan ke Sampah.' : 'Dashboard dipulihkan.')
+      reload()
+    } catch (failure) {
+      setActionError((failure as Error).message)
+      reload()
+    } finally { setWorking(false) }
+  }
+
   return <>
     <Breadcrumb parts={['Studio pengelola']} />
-    <div className="page-heading"><div><h1>Studio pengelola</h1><p>Kelola draf, sumber data, dan akses laporan satker.</p></div><div className="actions"><button className="button subtle" onClick={logout}><LogOut size={16} /> Keluar</button>{admin && <Link to="/template" className="button primary"><Plus size={17} /> Buat dashboard</Link>}</div></div>
+    <div className="page-heading studio-page-heading"><div><h1>Studio pengelola</h1><p>Kelola draf, sumber data, dan akses laporan satker.</p></div><div className="studio-actions"><button className="button subtle" onClick={logout}><LogOut size={16} /> Keluar</button>{admin && <Link to="/template" className="button primary"><Plus size={17} /> Buat dashboard</Link>}</div></div>
     {loading && !data && <Loading />}{error && <Alert>{error} <button className="text-button" onClick={reload}>Coba lagi</button></Alert>}
-    {!loading && !error && !data?.length && <div className="panel state-panel"><span className="metric-icon"><ClipboardCheck size={21} /></span><h2>Belum ada dashboard</h2><p>{admin ? 'Salin template PES atau Susenas–Seruti untuk memulai.' : 'Dashboard muncul setelah admin memberi penugasan.'}</p>{admin && <Link to="/template" className="button primary">Pilih template <ArrowRight size={16} /></Link>}</div>}
-    {!!data?.length && <div className="panel studio-list">{data.map(item => <Link className="studio-list-item" to={`/studio/${item.id}`} key={item.id}><span className="metric-icon"><ClipboardCheck size={20} /></span><span className="studio-list-name"><b>{item.title}</b><small>{item.activityStatus === 'closed' ? 'Selesai' : 'Berjalan'} · {item.archivedAt ? 'Diarsipkan' : item.activeRelease ? accessLabels[item.visibility] : 'Draf'}</small></span><ArrowRight size={18} /></Link>)}</div>}
+    {success && <Alert tone="success">{success}</Alert>}{actionError && !selected && <Alert>{actionError}</Alert>}
+    {data && <>
+      <div className="studio-toolbar">
+        {!!data.length && <label className="search"><Search size={18} aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari nama dashboard atau ID…" aria-label="Cari dashboard" /></label>}
+        {admin && <div className="studio-actions" role="group" aria-label="Daftar dashboard"><button type="button" className="button" aria-pressed={!showTrash} onClick={() => setShowTrash(false)}>Dashboard</button><button type="button" className="button" aria-pressed={showTrash} onClick={() => setShowTrash(true)}><Trash2 size={16} aria-hidden="true" /> Sampah{trashCount ? ` (${trashCount})` : ''}</button></div>}
+      </div>
+      {!shown.length && <div className="panel state-panel"><h2>{term && dashboards.length ? 'Dashboard tidak ditemukan' : showTrash ? 'Sampah kosong' : 'Belum ada dashboard'}</h2></div>}
+      {!!shown.length && <ul className="panel studio-list">{shown.map(item => {
+        const name = <span className="studio-list-name"><b>{item.title}</b><small><code>ID {item.id}</code></small><small>{item.archivedAt ? 'Diarsipkan' : item.activeRelease ? accessLabels[item.visibility] : 'Draf'}{item.activityStatus === 'closed' ? ' · Selesai' : ''}{item.activeRelease && ` · /${item.slug}`}</small></span>
+        return <li className="studio-list-row" key={item.id}>
+          {showTrash ? <div className="studio-list-item">{name}</div> : <Link className="studio-list-item" to={`/studio/${item.id}`}><span className="metric-icon"><ClipboardCheck size={20} /></span>{name}<ArrowRight size={18} aria-hidden="true" /></Link>}
+          {admin && (showTrash ? <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void move(item, false)}>Pulihkan</button> :
+            <button type="button" className="button subtle danger-text" aria-label={`Hapus ${item.title}, ID ${item.id}`} disabled={loading} onClick={() => { setActionError(''); setSelected(item) }}><Trash2 size={16} aria-hidden="true" /> Hapus</button>)}
+        </li>
+      })}</ul>}
+    </>}
+    <dialog ref={dialog} className="csv-progress-dialog" aria-labelledby="trash-dashboard-title" onCancel={event => { if (working) event.preventDefault() }} onClose={() => { setSelected(undefined); setActionError('') }}>
+      {selected && <div className="form-stack">
+        <h2 id="trash-dashboard-title">Hapus dashboard?</h2>
+        <p><strong>{selected.title}</strong><br /><code>ID {selected.id}</code></p>
+        <p>Dashboard dipindahkan ke Sampah dan tautan pembacanya berhenti berlaku. Anda bisa memulihkannya dari Studio.</p>
+        {actionError && <Alert>{actionError}</Alert>}
+        <div className="actions"><button type="button" className="button" disabled={working} onClick={() => dialog.current?.close()}>Batal</button><button type="button" className="button danger-text" disabled={working || loading} onClick={() => void move(data?.find(item => item.id === selected.id) ?? selected, true)}>{working ? 'Memindahkan…' : 'Pindahkan ke Sampah'}</button></div>
+      </div>}
+    </dialog>
   </>
 }
 
-const accessLabels: Record<Visibility, string> = { public: 'Publik', link: 'Siapa pun yang punya tautan', invite: 'Hanya orang yang diundang' }
+const accessLabels: Record<Visibility, string> = { public: 'Publik di katalog', direct: 'Tautan langsung tanpa login', link: 'Tautan berbagi berkode', invite: 'Hanya orang yang diundang' }
 function WorkflowTree({ detail, tab, onSelect }: { detail: DashboardDetail; tab: string; onSelect: (tab: string) => void }) {
   const hasRealData = Boolean(detail.preview && !detail.preview.demo)
   const hasDesign = detail.draft.widgets.length > 0 && (detail.draftRevision > 1 || detail.draft.title !== 'Dashboard baru')
@@ -73,7 +122,7 @@ function Workspace({ id }: { id: string }) {
     <Breadcrumb parts={[{ label: 'Studio pengelola', to: '/studio' }, data?.draft.title ?? 'Dashboard']} />
     {loading && !data && <Loading />}{error && <Alert>{error} <button className="text-button" onClick={reload}>Coba lagi</button></Alert>}
     {data && <>
-      <div className="page-heading"><div><h1>{data.draft.title}</h1><p>{data.draft.period} · {data.archivedAt ? 'Diarsipkan' : data.activeRelease ? 'Terbit' : 'Draf'}{data.activityStatus === 'closed' && ' · Kegiatan selesai'}</p></div>
+      <div className="page-heading"><div><h1>{data.draft.title}</h1><p>{data.draft.period} · {data.archivedAt ? 'Diarsipkan' : data.activeRelease ? 'Terbit' : 'Draf'}{data.activityStatus === 'closed' && ' · Kegiatan selesai'}</p><p><code>ID {data.id}</code></p></div>
         {data.activeRelease && !data.archivedAt && <Link className="button" to={`/${data.slug}`}><ExternalLink size={16} /> Buka tautan pembaca</Link>}</div>
       <WorkflowTree detail={data} tab={tab} onSelect={route => setQuery({ tab: route })} />
       <nav className="workspace-tabs" aria-label="Langkah pengelolaan">{tabs.map(([route, label, Icon]) => <button key={route} type="button" aria-current={tab === route ? 'page' : undefined} className={tab === route ? 'selected' : ''} onClick={() => setQuery({ tab: route })}><Icon size={17} />{label}</button>)}</nav>
@@ -136,7 +185,7 @@ function Access({ detail, reload }: { detail: DashboardDetail; reload: () => voi
         <p className="muted-text">Tautan ringkas: <code>{location.origin}/{cleanSlug || detail.slug}</code>. Gunakan huruf kecil, angka, dan tanda hubung (-).</p>
         {slugChanged && detail.activeRelease && <button type="button" className="button" disabled={working || cleanSlug.length < 3} onClick={() => action(() => api(`${path}/slug`, 'PATCH', { slug: cleanSlug }), 'Alamat tautan diperbarui.')}>Simpan alamat tautan</button>}
         <label>Hak baca<Select value={selectedVisibility} options={Object.entries(accessLabels).filter(([key]) => !personalRows || key !== 'public').map(([key, name]) => ({ value: key, label: name }))} onChange={value => setVisibility(value as Visibility)} /></label>
-        <p className="muted-text">{selectedVisibility === 'public' ? 'Dashboard akan masuk ke katalog yang dapat dilihat siapa saja.' : selectedVisibility === 'link' ? 'Siapa pun yang menerima tautan berbagi dapat langsung membuka dashboard tanpa perlu masuk akun.' : 'Pembaca perlu masuk dengan akun yang emailnya tercantum pada undangan.'}{personalRows && ' Dashboard per individu tidak ditampilkan di katalog publik.'}</p>
+        <p className="muted-text">{selectedVisibility === 'public' ? 'Siapa pun dapat membuka dashboard. Pembaca yang masuk juga dapat menemukannya di katalog.' : selectedVisibility === 'direct' ? 'Siapa pun yang mengetahui alamat pendek ini dapat melihat data yang ditampilkan tanpa login. Di katalog, dashboard hanya terlihat bagi pengelolanya.' : selectedVisibility === 'link' ? 'Pembaca membuka tautan berbagi berkode untuk mendapat akses tanpa login.' : 'Pembaca yang diundang dapat menemukan dashboard di katalog setelah masuk dengan email undangan.'}</p>
         <div className="actions"><button className="button primary" disabled={working || !detail.preview || detail.preview.demo || cleanSlug.length < 3} onClick={() => action(async () => {
           await api(`${path}/publish`, 'POST', { expectedRevision: detail.draftRevision, visibility: selectedVisibility, slug: cleanSlug })
           await ensureShareLink(selectedVisibility)

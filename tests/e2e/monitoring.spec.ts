@@ -292,7 +292,7 @@ test('tabel sumber dapat mengatur kolom dan menyimpan join untuk pembaruan berik
   expect(report.definition.theme).toBe('economy')
 })
 
-test('gulir pratinjau, profil dan tampilan progres petugas dengan undangan', async ({ page, request }) => {
+test('gulir pratinjau, profil dan tampilan progres petugas dengan undangan', async ({ page, request, browser }) => {
   await login(page.request)
   await page.setViewportSize({ width: 1280, height: 600 })
   await page.goto('/template')
@@ -353,6 +353,41 @@ test('gulir pratinjau, profil dan tampilan progres petugas dengan undangan', asy
     await page.getByRole('button', { name: group, exact: true }).click()
     await expect(people.getByRole('row')).toHaveCount(26)
   }
+  const anonymous = await browser.newContext()
+  try {
+    const origin = new URL(page.url()).origin
+    const reportPath = `${origin}/api/d/${slug}`
+    expect((await anonymous.request.get(reportPath)).status()).toBe(404)
+    await page.goto(`/studio/${id}?tab=access`)
+    await page.getByLabel('Hak baca', { exact: false }).selectOption('direct')
+    await page.getByRole('button', { name: 'Ubah hak baca' }).click()
+    await expect(page.getByText('Hak baca diperbarui.')).toBeVisible()
+    const reader = await anonymous.newPage()
+    await reader.goto(`${origin}/${slug}`)
+    await expect(reader.getByRole('region', { name: 'Tabel Petugas' }).getByRole('row')).toHaveCount(101)
+    const active = (await (await anonymous.request.get(reportPath)).json()).currentRelease
+
+    await page.goto('/studio')
+    await page.getByRole('textbox', { name: 'Cari dashboard' }).fill(id)
+    const row = page.getByRole('listitem').filter({ hasText: id })
+    await expect(row.getByRole('link')).toBeVisible()
+    await row.getByRole('button', { name: /^Hapus/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Hapus dashboard?' })
+    await expect(dialog).toContainText(id)
+    await dialog.getByRole('button', { name: 'Batal' }).click()
+    expect((await anonymous.request.get(reportPath)).ok()).toBeTruthy()
+    await row.getByRole('button', { name: /^Hapus/ }).click()
+    await dialog.getByRole('button', { name: 'Pindahkan ke Sampah' }).click()
+    await expect(page.getByText('Dashboard dipindahkan ke Sampah.')).toBeVisible()
+    await expect(row).toHaveCount(0)
+    expect((await anonymous.request.get(reportPath)).status()).toBe(404)
+    await page.getByRole('button', { name: /^Sampah/ }).click()
+    await row.getByRole('button', { name: /^Pulihkan/ }).click()
+    await expect(page.getByText('Dashboard dipulihkan.')).toBeVisible()
+    const restored = await anonymous.request.get(reportPath)
+    expect(restored.ok()).toBeTruthy()
+    expect((await restored.json()).currentRelease).toBe(active)
+  } finally { await anonymous.close() }
 })
 
 async function uploadFromStudio(page: Page, day: 0 | 1) {

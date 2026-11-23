@@ -138,6 +138,10 @@ export class ControllerRoutes {
     return this.app.create(credentials(req), input.template, input.title)
   }
   @Get('admin/dashboards/:id') detail(@Req() req: Request, @Param('id') id: string) { return this.app.detail(credentials(req), id) }
+  @Patch('admin/dashboards/:id/trash') trash(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    const input = payload(z.object({ trashed: z.boolean(), expectedRevision: revision }), body)
+    return this.app.setTrashed(credentials(req), id, input.trashed, input.expectedRevision)
+  }
   @Post('admin/dashboards/:id/ai-status') checkAi(@Req() req: Request, @Param('id') id: string) {
     return this.app.aiStatus(credentials(req), id)
   }

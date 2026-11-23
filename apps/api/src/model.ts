@@ -15,6 +15,7 @@ export type Dashboard = {
   mappings: Record<string, UploadMapping>; operators: string[]; grants: Grant[];
   demoVersion?: number;
   archivedAt?: string | null;
+  trashedAt?: string | null;
 }
 export type Snapshot = Condition & { id: string; data: SnapshotData; collection?: CollectionReport[]; hash: string; demo: boolean; createdAt: string; revision: number; signature: string; grains?: Record<string, Dataset['grain']> }
 export type Release = Condition & { id: string; snapshotId: string; definition: Definition; createdAt: string; version: number }

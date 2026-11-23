@@ -51,13 +51,13 @@ export async function requestCsvAnalysis(dashboard: string, body: FormData, onPr
 }
 export type CatalogItem = Condition & { slug: string; title: string; description: string; satker: string; period: string; theme: string; demo: boolean; activityStatus: 'active' | 'closed'; template: TemplateId }
 export type TemplateInfo = { id: TemplateId; name: string; description: string; definition: Definition }
-export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; archivedAt?: string | null }
+export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; draftRevision: number; archivedAt?: string | null; trashedAt?: string | null }
 export type ImportJob = Condition & { id: string; hash: string; status: 'uploaded' | 'validating' | 'ready' | 'invalid' | 'published' | 'failed'; warnings: Notice[]; errors: Notice[]; files: Record<string, string>; createdAt: string;
   differences: { id: string; source?: string; rows: number; detailed?: number; target: number | null; before: number | null; newCodes: string[]; gone: string[]; samples: { code: string; name: string; values: Values }[]; reported?: Values }[];
   collection?: { date: string; time: string | null; count: number }[];
 }
 export type DashboardDetail = Omit<DashboardItem, 'title'> & {
-  draft: Definition; draftRevision: number; activityRevision: number; closedAt: string | null; canManage: boolean; canClose: boolean; aiAvailable: boolean;
+  draft: Definition; activityRevision: number; closedAt: string | null; canManage: boolean; canClose: boolean; aiAvailable: boolean;
   aiHealth?: GeminiStatus;
   activePersonal?: boolean;
   operators: { id: string; name: string; email: string; assigned: boolean }[]; grants: { id: string; mode: 'link' | 'invite'; email?: string; expires?: number }[];

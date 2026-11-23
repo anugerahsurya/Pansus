@@ -5,7 +5,7 @@ export { activeFields } from './fields'
 export const idSchema = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).refine(id => id !== 'constructor' && id !== 'prototype')
 export const dateSchema = z.iso.date()
 export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
-export const visibilitySchema = z.enum(['public', 'link', 'invite'])
+export const visibilitySchema = z.enum(['public', 'direct', 'link', 'invite'])
 export const aggregateSchema = z.enum(['sum', 'count', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'mode', 'ratioOfSums', 'weightedMean', 'none', 'reportedValue', 'difference', 'formula'])
 export const cardAggregationSchema = z.enum(['auto', 'sum', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'count'])
 export const ruleSchema = z.object({
