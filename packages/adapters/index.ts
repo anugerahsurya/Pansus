@@ -19,6 +19,7 @@ const personHeaders = [
   'petugas', 'enumerator', 'ppl', 'pml', 'koseka', 'mitra', 'pegawai', 'pelaksana', 'responden', 'pengguna',
   'user', 'username', 'akun', 'email', 'surel', 'nip', 'nik', 'id sobat', 'sobat id', 'sobat',
   'kode pegawai', 'kode mitra', 'id mitra', 'id pegawai', 'nama ppl', 'nama pml', 'nama mitra',
+  'sls', 'kode sls', 'subsls', 'sub sls', 'kode subsls', 'nbs', 'blok sensus', 'kode bs',
 ]
 const personHeader = (input: string) => input.replace(/[_-]/g, ' ').replace(/\s+/g, ' ').trim()
 const statusHeaders = ['status', 'assignment_status', 'status assignment', 'status penugasan', 'status sls']
@@ -28,7 +29,7 @@ const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase().r
 const statusFields = ['open', 'draft', 'submitted', 'completed', 'rejected', 'revoked']
 const num = (value: unknown) => typeof value === 'number' ? value : 0
 const own = (object: object, key: string) => Object.hasOwn(object, key)
-type Source = { headers: string[]; rows: { cells: unknown[]; location: string; percentColumns?: Set<number> }[]; headerRow?: number; sheet?: string; jsonPath?: string }
+type Source = { headers: string[]; rows: { cells: unknown[]; location: string; percentColumns?: Set<number> }[]; headerRow?: number; sheet?: string; sheets?: string[]; jsonPath?: string }
 
 export class ImportError extends Error {
   constructor(public readonly notice: Notice) { super(notice.message) }
@@ -100,7 +101,6 @@ function readExcel(file: InputFile, mapping: UploadMapping, matches?: HeaderMatc
     }
     return []
   })
-  if (candidates.length > 1) invalid('AMBIGUOUS_SHEET', 'Beberapa lembar cocok. Isi Nama lembar di Pemetaan berkas.', file.name)
   const name = mapping.sheet || candidates[0]?.name || book.SheetNames[0]
   const sheet = book.Sheets[name]
   if (!sheet?.['!ref']) invalid('SHEET_MISSING', 'Lembar yang dipilih kosong atau tidak tersedia.', file.name)
@@ -111,7 +111,7 @@ function readExcel(file: InputFile, mapping: UploadMapping, matches?: HeaderMatc
   if (range.e.c >= MAX_COLUMNS || (mapping.stopRow ?? fullEnd + 1) - header > MAX_ROWS + 1 || header >= end) invalid('INVALID_RANGE', 'Pilih judul dan rentang hingga 10.000 baris dan 100 kolom.', name)
   const cols = Array.from({ length: range.e.c + 1 }, (_, i) => i)
   return {
-    sheet: name, headerRow: header + 1,
+    sheet: name, sheets: book.SheetNames, headerRow: header + 1,
     headers: cols.map(column => normalize(cell(sheet, header, column))),
     rows: Array.from({ length: end - header }, (_, i) => {
       const r = header + i + 1
@@ -581,7 +581,7 @@ export function previewSource(file: InputFile, dataset: Dataset | undefined, map
   return {
     columns, rows: rows.slice(0, 6).map(row => row.cells.map((cell, index): Value => row.percentColumns?.has(index) && typeof cell === 'number' ? `${Number((cell * 100).toFixed(2))}%` :
       typeof cell === 'string' ? cell.slice(0, 200) : typeof cell === 'number' && Number.isFinite(cell) ? cell : null)),
-    count: rows.length, identity: pair ? undefined : parsed.headers.find(isIdentity), sheet: parsed.sheet, headerRow: parsed.headerRow,
+    count: rows.length, identity: pair ? undefined : parsed.headers.find(isIdentity), sheet: parsed.sheet, sheets: parsed.sheets, headerRow: parsed.headerRow,
   }
 }
 

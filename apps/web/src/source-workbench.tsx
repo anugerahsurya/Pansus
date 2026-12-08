@@ -9,7 +9,7 @@ import { Select } from './select'
 export type SourceInput = { id: string; label: string; file?: File; dataset?: Dataset }
 type SourcePreview = {
   columns: { label: string; unit: Field['unit']; scale?: Field['scale']; selectable: boolean }[];
-  rows: Value[][]; count: number; identity?: string; sheet?: string; headerRow?: number;
+  rows: Value[][]; count: number; identity?: string; sheet?: string; sheets?: string[]; headerRow?: number;
 }
 type JoinResult = { matched: number; unmatched: number; rows: DataRow[]; condition?: { date: string; time: string } }
 type JoinKey = DatasetJoin['left']
@@ -254,6 +254,7 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
     {edit && <div className="source-column-editor form-stack">
       {configError && <Alert>{configError}</Alert>}
       <p className="muted-text">Lepaskan kolom dari komponen, rumus, atau penggabungan sebelum menonaktifkannya.</p>
+      {raw?.sheets && raw.sheets.length > 1 && <label>Lembar Excel (Sheet)<Select value={edit.config.sheet ?? raw.sheet ?? ''} disabled={locked} options={raw.sheets.map(name => ({ value: name, label: name }))} onChange={value => setEdit({ ...edit, config: { ...edit.config, sheet: value || undefined } })} /></label>}
       {edit.config.identityColumns ? <p className="muted-text">Kunci gabungan · {edit.config.identityColumns.join(' + ')}</p> :
         raw && <label>Kolom identitas<Select value={edit.config.region ?? ''} disabled={locked} options={[{ value: '', label: 'Deteksi otomatis' }, ...raw.columns.filter(column => column.selectable).map(column => ({ value: column.label, label: column.label }))]} onChange={value => setEdit({ ...edit, config: { ...edit.config, region: value || undefined } })} /></label>}
       <div className="table-scroll source-scroll" tabIndex={0} role="region" aria-label={`Pengaturan kolom ${source.label}`}><table>
