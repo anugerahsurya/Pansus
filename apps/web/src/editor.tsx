@@ -497,8 +497,24 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
     {multiple && <div className="check-grid">{available.filter(field => widget.type !== 'donut' || field.unit === 'count').map(field => <label key={field.id} className="check"><input type="checkbox" checked={widget.fields?.includes(field.id) ?? false} onChange={event => {
       const ids = (widget.fields ?? []).filter(id => id !== field.id)
       if (event.target.checked) ids.push(field.id)
-      onChange({ ...widget, fields: ids, field: undefined })
+      onChange({ ...widget, fields: ids, field: undefined, deltaFields: widget.deltaFields?.filter(id => ids.includes(id)) })
     }} /> {field.label}</label>)}</div>}
+    {widget.type === 'table' && (() => {
+      const selectedNumeric = (widget.fields ?? []).map(id => available.find(field => field.id === id)).filter((field): field is Field => Boolean(field && isNumericUnit(field.unit)))
+      if (!selectedNumeric.length) return null
+      const activeDeltas = widget.deltaFields ?? selectedNumeric.map(field => field.id)
+      return <div className="form-stack">
+        <span className="muted-text">Tampilkan delta perubahan (vs hari sebelumnya) pada kolom:</span>
+        <div className="check-grid">{selectedNumeric.map(field => <label key={field.id} className="check">
+          <input type="checkbox" checked={activeDeltas.includes(field.id)} onChange={event => {
+            const next = event.target.checked
+              ? [...new Set([...activeDeltas, field.id])]
+              : activeDeltas.filter(id => id !== field.id)
+            onChange({ ...widget, deltaFields: next })
+          }} /> {field.label}
+        </label>)}</div>
+      </div>
+    })()}
     {widget.type === 'table' && dataset?.grain === 'person' && <div className="form-stack">
       <label>Kelompok berdasarkan progres<Select value={pendingGroup ?? group?.field ?? ''} options={[
         { value: '', label: 'Tanpa kelompok' },

@@ -448,7 +448,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             }
           }
           const formatted = shown(val, field?.unit)
-          if (field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
+          const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
+          if (showDelta && field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
             const prev = baselineByCode.get(context.row.original.code)?.values[id]
             if (typeof prev === 'number' && Number.isFinite(prev)) {
               const diff = val - prev

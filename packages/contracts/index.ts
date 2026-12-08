@@ -60,6 +60,7 @@ const widgetSchema = z.object({
   url: z.url({ protocol: /^https?$/ }).max(500).optional(),
   provinceFooter: z.object({ enabled: z.boolean(), rules: z.record(idSchema, ruleSchema) }).optional(),
   progressGroup: z.object({ field: idSchema, target: idSchema.optional() }).optional(),
+  deltaFields: z.array(idSchema).max(16).optional(),
 })
 export const definitionSchema = z.object({
   schemaVersion: z.literal(1), title: z.string().trim().min(3).max(100),
