@@ -380,8 +380,8 @@ export function inspectInitialFile(file: InputFile): InspectedInitialSource {
     columns.find(column => column.unit === 'percent')
   const actual = columns.find(column => column.unit === 'count' && /\b(?:direview|review|selesai|realisasi|tercapai|terverifikasi)\b/.test(personHeader(column.header)))
   const target = columns.find(column => column.unit === 'count' && /\b(?:target|sasaran|jumlah record|total record|total muatan)\b/.test(personHeader(column.header)))
-  const progress = rate ? { actual: rate.index } : actual && target && actual !== target && rows.some(row => numericInput(String(row.cells[target.index])) > 0)
-    ? { actual: actual.index, target: target.index } : undefined
+  const progress = actual && target && actual !== target && rows.some(row => numericInput(String(row.cells[target.index])) > 0)
+    ? { actual: actual.index, target: target.index } : rate ? { actual: rate.index } : undefined
   const profile: InitialSource = { fileHash: fingerprintFile(file), rows: rows.length, sheet: parsed.sheet, headerRow: parsed.headerRow,
     jsonPath: parsed.jsonPath, columns, identity: identity?.index, identityPairs: uniqueIdentityPairs(columns, rows),
     grain: identity?.grain ?? (identity ? 'record' : undefined), progress }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { ArrowRight, FileSpreadsheet, Link2, Plus, SlidersHorizontal } from 'lucide-react'
-import { activeFields, categoryRowAggregationOps, datetimeRowAggregationOps, joinIdentity, numericRowAggregationOps, type DataRow, type Dataset, type DatasetGroupBy, type DatasetJoin, type Definition, type Field, type RowAggregationOp, type UploadMapping, type Value } from '../../../packages/contracts/index'
+import { activeFields, categoryRowAggregationOps, datetimeRowAggregationOps, joinIdentity, numericRowAggregationOps, percentRowAggregationOps, type DataRow, type Dataset, type DatasetGroupBy, type DatasetJoin, type Definition, type Field, type RowAggregationOp, type UploadMapping, type Value } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
 import { defaultRowAggregationOp } from '../../../packages/metrics/index'
 import { formatDateTime } from '../../../packages/contracts/datetime'
@@ -40,7 +40,7 @@ export function sanitizeGroupBy(groupBy: DatasetGroupBy | undefined, fields: Fie
   const rules: Record<string, RowAggregationOp> = {}
   for (const field of active) {
     if (validKey !== joinIdentity && field.id === validKey) continue
-    const allowed: readonly RowAggregationOp[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+    const allowed: readonly RowAggregationOp[] = field.unit === 'percent' ? percentRowAggregationOps : isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
     const current = groupBy.rules[field.id]
     rules[field.id] = current && allowed.includes(current) ? current : defaultRowAggregationOp(field)
   }
@@ -75,7 +75,7 @@ export function GroupByEditor({ fields, groupBy, disabled, onChange }: {
         <table>
           <thead><tr><th scope="col">Kolom</th><th scope="col">Tipe</th><th scope="col">Aturan agregasi</th></tr></thead>
           <tbody>{targetFields.map(field => {
-            const ops: readonly RowAggregationOp[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+            const ops: readonly RowAggregationOp[] = field.unit === 'percent' ? percentRowAggregationOps : isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
             const selected = current.rules[field.id] ?? defaultRowAggregationOp(field)
             return <tr key={field.id}>
               <td>{field.label}</td>

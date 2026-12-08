@@ -208,7 +208,7 @@ function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: Revi
     if (groupJoinedId) {
       for (const field of joinFields) {
         if (field.id === groupJoinedId || field.formula) continue
-        rules[field.id] = isNumericUnit(field.unit) ? autoJoin.numAgg : field.unit === 'datetime' ? 'max' : autoJoin.catAgg
+        rules[field.id] = field.unit === 'percent' ? 'mean' : isNumericUnit(field.unit) ? autoJoin.numAgg : field.unit === 'datetime' ? 'max' : autoJoin.catAgg
       }
     }
 

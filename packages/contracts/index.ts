@@ -11,6 +11,7 @@ export const cardAggregationSchema = z.enum(['auto', 'sum', 'mean', 'median', 'm
 export const rowAggregationOps = ['sum', 'mean', 'median', 'min', 'max', 'count', 'variance', 'stdev', 'list', 'mode', 'first', 'last', 'countDistinct'] as const
 export const rowAggregationOpSchema = z.enum(rowAggregationOps)
 export const numericRowAggregationOps = ['sum', 'mean', 'median', 'min', 'max', 'count', 'variance', 'stdev'] as const
+export const percentRowAggregationOps = ['mean', 'median', 'min', 'max', 'count', 'variance', 'stdev'] as const
 export const categoryRowAggregationOps = ['list', 'mode', 'first', 'last', 'countDistinct', 'count'] as const
 export const datetimeRowAggregationOps = ['max', 'min', 'first', 'last', 'list', 'count'] as const
 export const ruleSchema = z.object({
@@ -84,7 +85,7 @@ export const definitionSchema = z.object({
       for (const [id, op] of Object.entries(rules)) {
         const field = fields.find(item => item.id === id)
         if (!field || field.formula) continue
-        const allowed: readonly string[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+        const allowed: readonly string[] = field.unit === 'percent' ? percentRowAggregationOps : isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
         if (!allowed.includes(op)) issue(`Aturan agregasi ${op} tidak sesuai untuk kolom ${field.label}.`)
       }
     }
