@@ -367,6 +367,27 @@ export class Monitoring {
       return { trashedAt: dashboard.trashedAt }
     })
   }
+  async deletePermanently(credentials: Credentials, id: string) {
+    const objectKeys: string[] = []
+    await this.store.write(db => {
+      const user = this.requireUser(db, credentials)
+      const dashboard = requireDashboard(db, id)
+      if (dashboard.demo || !canManage(db, user, dashboard)) fail(403, 'FORBIDDEN', 'Anda tidak punya izin menghapus permanen dashboard ini.')
+      if (!dashboard.trashedAt) fail(422, 'TRASH_REQUIRED', 'Pindahkan dashboard ke Sampah terlebih dahulu sebelum menghapus permanen.')
+      for (const sid of dashboard.snapshotIds) db.delete(snapshotKey(dashboard, sid))
+      for (const rid of dashboard.releaseIds) db.delete(releaseKey(dashboard, rid))
+      db.delete(assignmentDetailsKey(id))
+      for (const job of db.list<ImportJob>('import:')) {
+        if (job.dashboardId !== id) continue
+        for (const slot of Object.keys(job.files)) objectKeys.push(importObject(job.id, slot))
+        db.delete('import:' + job.id)
+      }
+      db.delete('dashboard:' + id)
+      audit(db, user.id, 'delete_permanent', dashboard, { snapshots: dashboard.snapshotIds.length, releases: dashboard.releaseIds.length })
+    })
+    await Promise.allSettled(objectKeys.map(key => this.objects.remove(key)))
+    return { deleted: true }
+  }
   private protectUpload(db: Records, credentials: Credentials, id: string) {
     const auth = this.protect(db, credentials, id)
     if (!canUpload(db, auth.user, auth.dashboard)) fail(403, 'FORBIDDEN', 'Unggahan Assignment Sub-SLS hanya tersedia bagi Admin atau Developer.')

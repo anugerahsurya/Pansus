@@ -148,6 +148,9 @@ export class ControllerRoutes {
     const input = payload(z.object({ trashed: z.boolean(), expectedRevision: revision }), body)
     return this.app.setTrashed(credentials(req), id, input.trashed, input.expectedRevision)
   }
+  @Delete('admin/dashboards/:id') deleteDashboard(@Req() req: Request, @Param('id') id: string) {
+    return this.app.deletePermanently(credentials(req), id)
+  }
   @Get('admin/dashboards/:id/assignment-details') assignmentDetails(@Req() req: Request, @Param('id') id: string) {
     return this.app.assignmentDetails(credentials(req), id).then(details => ({ details }))
   }

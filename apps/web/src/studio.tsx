@@ -31,7 +31,7 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
   const { data, error, loading, reload } = useData<DashboardItem[]>('/admin/dashboards')
   const [query, setQuery] = useState('')
   const [showTrash, setShowTrash] = useState(false)
-  const [selected, setSelected] = useState<DashboardItem>()
+  const [selected, setSelected] = useState<{ item: DashboardItem; permanent?: boolean }>()
   const [working, setWorking] = useState(false)
   const [actionError, setActionError] = useState('')
   const [success, setSuccess] = useState('')
@@ -48,6 +48,18 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
       await api(`/admin/dashboards/${item.id}/trash`, 'PATCH', { trashed, expectedRevision: item.draftRevision })
       dialog.current?.close()
       setSuccess(trashed ? 'Dashboard dipindahkan ke Sampah.' : 'Dashboard dipulihkan.')
+      reload()
+    } catch (failure) {
+      setActionError((failure as Error).message)
+      reload()
+    } finally { setWorking(false) }
+  }
+  async function removePermanently(item: DashboardItem) {
+    setWorking(true); setActionError(''); setSuccess('')
+    try {
+      await api(`/admin/dashboards/${item.id}`, 'DELETE')
+      dialog.current?.close()
+      setSuccess('Dashboard beserta seluruh data dan berkasnya berhasil dihapus permanen.')
       reload()
     } catch (failure) {
       setActionError((failure as Error).message)
@@ -75,7 +87,10 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
               {item.activityStatus === 'closed' && <small className="directory-meta">Kegiatan selesai</small>}
               {item.activeRelease && <small className="directory-meta">{accessLabels[item.visibility]}</small>}</td>
             <td><div className="actions directory-actions">
-              {showTrash ? <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void move(item, false)}>Pulihkan</button> :
+              {showTrash ? <>
+                <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void move(item, false)}>Pulihkan</button>
+                <button type="button" className="button danger-text" aria-label={`Hapus permanen ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => { setActionError(''); setSelected({ item, permanent: true }) }}><Trash2 size={15} aria-hidden="true" /> Hapus permanen</button>
+              </> :
                 <><Link className="button primary" to={`/studio/${item.id}`} aria-label={`Buka ${item.title}, ID ${item.id}`}>Buka</Link>
                   {admin && <details className="directory-menu" onKeyDown={event => {
                     if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() }
@@ -83,7 +98,7 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
                     <button type="button" className="button danger-text" aria-label={`Hapus ${item.title}, ID ${item.id}`} disabled={loading} onClick={event => {
                       const menu = event.currentTarget.closest('details')
                       if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
-                      setActionError(''); setSelected(item)
+                      setActionError(''); setSelected({ item, permanent: false })
                     }}><Trash2 size={16} aria-hidden="true" /> Pindah ke Sampah</button>
                   </details>}</>}
             </div></td>
@@ -93,11 +108,17 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
     </>}
     <dialog ref={dialog} className="csv-progress-dialog" aria-labelledby="trash-dashboard-title" onCancel={event => { if (working) event.preventDefault() }} onClose={() => { setSelected(undefined); setActionError('') }}>
       {selected && <div className="form-stack">
-        <h2 id="trash-dashboard-title">Hapus dashboard?</h2>
-        <p><strong>{selected.title}</strong><br /><code>ID {selected.id}</code></p>
-        <p>Dashboard dipindahkan ke Sampah dan tautan pembacanya berhenti berlaku. Anda bisa memulihkannya dari Studio.</p>
+        <h2 id="trash-dashboard-title">{selected.permanent ? 'Hapus permanen dashboard?' : 'Hapus dashboard?'}</h2>
+        <p><strong>{selected.item.title}</strong><br /><code>ID {selected.item.id}</code></p>
+        <p>{selected.permanent
+          ? 'Tindakan ini tidak dapat dibatalkan. Seluruh snapshot data, riwayat rilis, dan berkas unggahan dashboard ini akan dihapus permanen untuk menghemat ruang penyimpanan.'
+          : 'Dashboard dipindahkan ke Sampah dan tautan pembacanya berhenti berlaku. Anda bisa memulihkannya atau menghapusnya permanen dari menu Sampah.'}</p>
         {actionError && <Alert>{actionError}</Alert>}
-        <div className="actions"><button type="button" className="button" disabled={working} onClick={() => dialog.current?.close()}>Batal</button><button type="button" className="button danger-text" disabled={working || loading} onClick={() => void move(data?.find(item => item.id === selected.id) ?? selected, true)}>{working ? 'Memindahkan…' : 'Pindahkan ke Sampah'}</button></div>
+        <div className="actions"><button type="button" className="button" disabled={working} onClick={() => dialog.current?.close()}>Batal</button>
+          {selected.permanent
+            ? <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void removePermanently(selected.item)}>{working ? 'Menghapus…' : 'Hapus permanen'}</button>
+            : <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void move(data?.find(item => item.id === selected.item.id) ?? selected.item, true)}>{working ? 'Memindahkan…' : 'Pindahkan ke Sampah'}</button>}
+        </div>
       </div>}
     </dialog>
   </>
