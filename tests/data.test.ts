@@ -289,3 +289,42 @@ test('blok workbook Susenas–Seruti, formula dan rekap provinsi', () => {
   assert.deepEqual(collection?.map(item => [item.date, item.time, item.rows.length]), [['2026-03-10', null, 19], ['2026-03-17', '09:10', 19]])
   assert.deepEqual(warnings, [])
 })
+
+test('agregasi baris berdasarkan nilai unik kolom (kategori list/mode & numerik sum/mean + rumus)', () => {
+  const dataset: Dataset = {
+    id: 'petugas', label: 'Progres Petugas', grain: 'person',
+    fields: [
+      { id: 'wilayah', label: 'Wilayah', unit: 'category', aliases: [], nullable: true, public: true },
+      { id: 'status', label: 'Status', unit: 'category', aliases: [], nullable: true, public: true },
+      { id: 'direview', label: 'Direview', unit: 'count', aliases: [], nullable: true, public: true },
+      { id: 'target', label: 'Target', unit: 'count', aliases: [], nullable: true, public: true },
+      { id: 'progres', label: 'Progres', unit: 'percent', aliases: [], nullable: true, public: true, formula: 'direview / target' },
+    ],
+    groupBy: {
+      enabled: true,
+      key: '$row',
+      rules: { wilayah: 'list', status: 'mode', direview: 'sum', target: 'sum' },
+    },
+  }
+  const csv = encode('petugas.csv', [
+    'Nama Petugas,Wilayah,Status,Direview,Target',
+    'User A,Wilayah B,Selesai,20,50',
+    'User A,Wilayah C,Proses,10,50',
+    'User A,Wilayah D,Selesai,30,100',
+    'User A,Wilayah B,Selesai,40,50',
+    'User B,Wilayah E,Proses,25,100',
+  ].join('\n'))
+  const { data } = normalizeUpload('custom', [dataset], { petugas: csv })
+  assert.equal(data.petugas.rows.length, 2)
+  const userA = data.petugas.rows.find(item => item.name === 'User A')!
+  assert.equal(userA.values.wilayah, 'Wilayah B, Wilayah C, Wilayah D')
+  assert.equal(userA.values.status, 'Selesai')
+  assert.equal(userA.values.direview, 100)
+  assert.equal(userA.values.target, 250)
+  assert.ok(Math.abs(Number(userA.values.progres) - 0.4) < 1e-10)
+  const userB = data.petugas.rows.find(item => item.name === 'User B')!
+  assert.equal(userB.values.wilayah, 'Wilayah E')
+  assert.equal(userB.values.direview, 25)
+  assert.equal(userB.values.target, 100)
+  assert.ok(Math.abs(Number(userB.values.progres) - 0.25) < 1e-10)
+})

@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react'
 import { ArrowRight, FileSpreadsheet, Link2, Plus, SlidersHorizontal } from 'lucide-react'
-import { activeFields, joinIdentity, type DataRow, type Dataset, type DatasetJoin, type Definition, type Field, type UploadMapping, type Value } from '../../../packages/contracts/index'
+import { activeFields, categoryRowAggregationOps, datetimeRowAggregationOps, joinIdentity, numericRowAggregationOps, type DataRow, type Dataset, type DatasetGroupBy, type DatasetJoin, type Definition, type Field, type RowAggregationOp, type UploadMapping, type Value } from '../../../packages/contracts/index'
+import { isNumericUnit } from '../../../packages/contracts/fields'
+import { defaultRowAggregationOp } from '../../../packages/metrics/index'
 import { formatDateTime } from '../../../packages/contracts/datetime'
 import { api, conditionDate, fmt, pct, type DashboardDetail } from './api'
 import { Alert } from './common'
@@ -15,6 +17,79 @@ type JoinResult = { matched: number; unmatched: number; rows: DataRow[]; conditi
 type JoinKey = DatasetJoin['left']
 type SaveDraft = (definition: Definition, mappings?: Record<string, UploadMapping>) => Promise<void>
 const unitNames: Record<Field['unit'], string> = { count: 'Hitungan', number: 'Angka', percent: 'Persen', category: 'Teks', datetime: 'Tanggal & jam' }
+const rowAggLabels: Record<RowAggregationOp, string> = {
+  sum: 'Jumlah (Sum)',
+  mean: 'Rata-rata (Mean)',
+  median: 'Median',
+  min: 'Minimum',
+  max: 'Maksimum',
+  count: 'Jumlah baris terisi (Count)',
+  variance: 'Varians (Variance)',
+  stdev: 'Simpangan baku (Stdev)',
+  list: 'Tampilkan semua kategori unik (B, C, D)',
+  mode: 'Modus (terbanyak)',
+  first: 'Nilai pertama',
+  last: 'Nilai terakhir',
+  countDistinct: 'Jumlah kategori unik',
+}
+
+export function sanitizeGroupBy(groupBy: DatasetGroupBy | undefined, fields: Field[]): DatasetGroupBy | undefined {
+  if (!groupBy?.enabled) return undefined
+  const active = fields.filter(field => field.enabled !== false && !field.formula)
+  const validKey = groupBy.key === joinIdentity || active.some(field => field.id === groupBy.key) ? groupBy.key : joinIdentity
+  const rules: Record<string, RowAggregationOp> = {}
+  for (const field of active) {
+    if (validKey !== joinIdentity && field.id === validKey) continue
+    const allowed: readonly RowAggregationOp[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+    const current = groupBy.rules[field.id]
+    rules[field.id] = current && allowed.includes(current) ? current : defaultRowAggregationOp(field)
+  }
+  return { enabled: true, key: validKey, rules }
+}
+
+export function GroupByEditor({ fields, groupBy, disabled, onChange }: {
+  fields: Field[]; groupBy?: DatasetGroupBy; disabled?: boolean; onChange: (next?: DatasetGroupBy) => void;
+}) {
+  const active = fields.filter(field => field.enabled !== false && !field.formula)
+  const enabled = Boolean(groupBy?.enabled)
+  const current = sanitizeGroupBy(groupBy, fields)
+  const keyOptions = [
+    { value: joinIdentity, label: 'Kolom identitas saat ini (gabungkan baris duplikat)' },
+    ...active.map(field => ({ value: field.id, label: `Kolom: ${field.label}` })),
+  ]
+  const targetFields = active.filter(field => !current || current.key === joinIdentity || field.id !== current.key)
+  return <section className="mapping form-stack" aria-label="Agregasi baris berdasarkan nilai unik">
+    <label className="check">
+      <input type="checkbox" checked={enabled} disabled={disabled} onChange={event => {
+        if (!event.target.checked) onChange(undefined)
+        else onChange(sanitizeGroupBy({ enabled: true, key: joinIdentity, rules: {} }, fields))
+      }} />
+      <strong>Agregasi baris berdasarkan nilai unik kolom</strong>
+    </label>
+    <p className="muted-text">Aktifkan jika satu identitas (misalnya satu petugas) mengerjakan beberapa baris/SLS dan perlu diringkas menjadi satu baris per nilai unik.</p>
+    {enabled && current && <>
+      <label>Kelompokkan berdasarkan nilai unik
+        <Select value={current.key} disabled={disabled} options={keyOptions} onChange={value => onChange(sanitizeGroupBy({ ...current, key: value }, fields))} />
+      </label>
+      {targetFields.length > 0 && <div className="table-scroll source-scroll" tabIndex={0} role="region" aria-label="Aturan agregasi per kolom">
+        <table>
+          <thead><tr><th scope="col">Kolom</th><th scope="col">Tipe</th><th scope="col">Aturan agregasi</th></tr></thead>
+          <tbody>{targetFields.map(field => {
+            const ops: readonly RowAggregationOp[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+            const selected = current.rules[field.id] ?? defaultRowAggregationOp(field)
+            return <tr key={field.id}>
+              <td>{field.label}</td>
+              <td>{unitNames[field.unit]}</td>
+              <td><Select ariaLabel={`Agregasi ${field.label}`} value={selected} disabled={disabled} options={ops.map(op => ({ value: op, label: rowAggLabels[op] }))}
+                onChange={next => onChange({ ...current, rules: { ...current.rules, [field.id]: next as RowAggregationOp } })} /></td>
+            </tr>
+          })}</tbody>
+        </table>
+      </div>}
+      <p className="muted-text">Kolom rumus dihitung otomatis setelah baris diagregasi (misalnya Progres = Direview / Target).</p>
+    </>}
+  </section>
+}
 const joinDragType = 'application/x-pansus-join-key'
 const clean = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')
 function rawField(dataset: Dataset, mapping: UploadMapping, label: string) {
@@ -172,7 +247,7 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
   const [raw, setRaw] = useState<SourcePreview>()
   const [inspectError, setInspectError] = useState('')
   const [configError, setConfigError] = useState('')
-  const [edit, setEdit] = useState<{ fields: Field[]; config: UploadMapping }>()
+  const [edit, setEdit] = useState<{ fields: Field[]; config: UploadMapping; groupBy?: DatasetGroupBy }>()
   const [add, setAdd] = useState('')
   const dataset = source.dataset
   const { sheet, headerRow, stopRow, region, identityColumns, jsonPath, columns } = mapping ?? {}
@@ -196,13 +271,17 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
   const headers = raw?.columns.filter(column => column.selectable && column.label !== identity) ?? []
   const titleId = useId()
   function editColumn(id: string, update: Partial<Field>) {
-    setEdit(current => current && { ...current, fields: current.fields.map(field => field.id === id ? { ...field, ...update } : field) })
+    setEdit(current => {
+      if (!current) return current
+      const fields = current.fields.map(field => field.id === id ? { ...field, ...update } : field)
+      return { ...current, fields, groupBy: sanitizeGroupBy(current.groupBy, fields) }
+    })
   }
   async function apply() {
     if (!edit || !dataset) return
     setConfigError('')
     try {
-      await save({ ...dataset, fields: edit.fields }, edit.config)
+      await save({ ...dataset, fields: edit.fields, groupBy: sanitizeGroupBy(edit.groupBy, edit.fields) }, edit.config)
       setEdit(undefined); setAdd('')
     } catch (failure) { setConfigError((failure as Error).message) }
   }
@@ -210,7 +289,8 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
     const picked = headers.find(column => column.label === add)
     if (!picked || !edit) return
     const id = `field_${crypto.randomUUID().slice(0, 8)}`
-    setEdit({ fields: [...edit.fields, { id, label: picked.label.slice(0, 100), unit: picked.unit, scale: picked.scale, nullable: true, public: false, aliases: [] }],
+    const fields = [...edit.fields, { id, label: picked.label.slice(0, 100), unit: picked.unit, scale: picked.scale, nullable: true, public: false, aliases: [] }]
+    setEdit({ fields, groupBy: sanitizeGroupBy(edit.groupBy, fields),
       config: { ...edit.config, columns: { ...edit.config.columns, [id]: picked.label } } })
     setAdd('')
   }
@@ -234,7 +314,7 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
       <h3 id={titleId}>{source.label}</h3><p>{source.file?.name || (applied ? 'Kondisi terakhir diterapkan' : dataset?.join ? sample ? 'Contoh hasil penggabungan' : 'Terapkan unggahan untuk melihat hasil' : 'Berkas belum dipilih')}{raw && ` · ${raw.count} baris`}{raw?.sheet && ` · ${raw.sheet}`}</p>
     </div>{editable && dataset && <button type="button" className="button" aria-expanded={!!edit} disabled={locked || linking} onClick={() => {
       setConfigError('')
-      setEdit(edit ? undefined : { fields: dataset.fields, config: { ...mapping, region: identityColumns ? undefined : region ?? raw?.identity, headerRow: mapping?.headerRow ?? raw?.headerRow, sheet: mapping?.sheet ?? raw?.sheet } })
+      setEdit(edit ? undefined : { fields: dataset.fields, groupBy: dataset.groupBy, config: { ...mapping, region: identityColumns ? undefined : region ?? raw?.identity, headerRow: mapping?.headerRow ?? raw?.headerRow, sheet: mapping?.sheet ?? raw?.sheet } })
     }}><SlidersHorizontal size={15} /> Edit kolom</button>}</div>
     {inspectError && <Alert>{inspectError}</Alert>}
     {source.file && !raw && !inspectError && <p role="status" className="source-message">Membaca tabel…</p>}
@@ -290,6 +370,7 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
         ...headers.filter(column => dataset && !rawField({ ...dataset, fields: edit.fields }, edit.config, column.label)).map(column => ({ value: column.label, label: column.label })),
       ]} onChange={setAdd} />
         <button type="button" className="button" disabled={locked || !add || edit.fields.length >= 50} onClick={addColumn}><Plus size={15} /> Tambah</button></div>}
+      <GroupByEditor fields={edit.fields} groupBy={edit.groupBy} disabled={locked} onChange={groupBy => setEdit({ ...edit, groupBy })} />
       <div className="actions"><button type="button" className="button primary" disabled={locked} onClick={() => void apply()}>Simpan kolom</button><button type="button" className="button" disabled={locked} onClick={() => { setEdit(undefined); setConfigError('') }}>Batal</button></div>
     </div>}
   </article>

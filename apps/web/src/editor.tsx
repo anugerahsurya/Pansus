@@ -9,6 +9,7 @@ import { ApiError, api, fmt, type DashboardDetail } from './api'
 import { Alert, useAuth } from './common'
 import { DraftPreview } from './preview'
 import { Select } from './select'
+import { GroupByEditor, sanitizeGroupBy } from './source-workbench'
 
 const aggLabels: Record<Rule['op'], string> = {
   sum: 'Jumlah (Sum)', count: 'Jumlah baris terisi (Count)', mean: 'Rata-rata (Mean)', median: 'Median',
@@ -169,7 +170,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     setNewField(field.id)
   }
   function updateFields(fields: Field[]) {
-    change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, fields } : item) })
+    change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, fields, groupBy: sanitizeGroupBy(item.groupBy, fields) } : item) })
   }
   function change(next: Definition) {
     setPast(current => [...current.slice(-79), draft]); setFuture([]); setDraft(next); if (!conflict) setError('')
@@ -360,6 +361,10 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         if (used) { setError('Lepaskan kolom ini dari komponen atau rumus sebelum menghapusnya.'); return }
         updateFields(dataset.fields.filter(value => value.id !== field.id))
       }} />)}
+      {detail.template === 'custom' && <GroupByEditor fields={dataset.fields} groupBy={dataset.groupBy} onChange={groupBy => change({
+        ...draft,
+        datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, groupBy } : item),
+      })} />}
     </section>}
     {section === 'widgets' && <div className="form-stack canvas-sidebar">
       <div className="canvas-palette form-stack">

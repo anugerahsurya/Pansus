@@ -1,4 +1,5 @@
-import type { CardAggregation, DataRow, Dataset, DatasetData, Rule, Value, Values, Widget } from '../contracts/index'
+import { activeFields, joinIdentity, type CardAggregation, type DataRow, type Dataset, type DatasetData, type Field, type RowAggregationOp, type Rule, type Value, type Values, type Widget } from '../contracts/index'
+import { isNumericUnit } from '../contracts/fields'
 import { compileFormulas, computeStat, evaluate, evaluateCardFormula } from './formula'
 export { evaluateCardFormula, interpolateTemplate } from './formula'
 
@@ -18,6 +19,104 @@ export function progressBand(values: Values, group: NonNullable<Widget['progress
   if (rate === null) return 'unknown'
   return rate >= 1 ? 'complete' : rate >= .5 ? 'medium' : rate > 0 ? 'low' : 'zero'
 }
+export function defaultRowAggregationOp(field: Field): RowAggregationOp {
+  if (field.unit === 'category') return 'list'
+  if (field.unit === 'datetime') return 'max'
+  if (field.unit === 'percent') return 'mean'
+  return 'sum'
+}
+
+function aggregateRowValues(field: Field, rawValues: (Value | undefined)[], op: RowAggregationOp): Value {
+  const valid = rawValues.filter((value): value is string | number => value !== null && value !== undefined && value !== '')
+  if (!valid.length) return op === 'count' || op === 'countDistinct' ? 0 : null
+  if (op === 'count') return valid.length
+  if (op === 'first') return valid[0]
+  if (op === 'last') return valid[valid.length - 1]
+  if (op === 'countDistinct') {
+    return new Set(valid.map(value => String(value).trim().toLowerCase())).size
+  }
+  if (op === 'list') {
+    const seen = new Set<string>()
+    const unique: string[] = []
+    for (const item of valid) {
+      const text = String(item).trim()
+      const key = text.toLowerCase()
+      if (!text || seen.has(key)) continue
+      seen.add(key)
+      unique.push(text)
+    }
+    return unique.length ? unique.join(', ') : null
+  }
+  if (op === 'mode') {
+    const counts = new Map<string, { label: Value; count: number }>()
+    for (const item of valid) {
+      const key = String(item).trim().toLowerCase()
+      const current = counts.get(key)
+      if (current) current.count++
+      else counts.set(key, { label: item, count: 1 })
+    }
+    let best: { label: Value; count: number } | undefined
+    for (const entry of counts.values()) {
+      if (!best || entry.count > best.count) best = entry
+    }
+    return best ? best.label : null
+  }
+  if (field.unit === 'datetime') {
+    const sorted = valid.map(String).sort()
+    return op === 'min' ? sorted[0] : sorted[sorted.length - 1]
+  }
+  const numbers = valid.filter(number)
+  if (!numbers.length) return null
+  if (isNumericUnit(field.unit) && (op === 'sum' || op === 'mean' || op === 'median' || op === 'min' || op === 'max' || op === 'variance' || op === 'stdev')) {
+    return computeStat(op, numbers, valid.length)
+  }
+  return computeStat('sum', numbers, valid.length)
+}
+
+export function groupDatasetRows(dataset: Dataset, rows: DataRow[]): DataRow[] {
+  const groupBy = dataset.groupBy
+  if (!groupBy?.enabled) return rows
+  const fields = activeFields(dataset).filter(field => !field.formula)
+  const groups = new Map<string, { code: string; name: string; rows: DataRow[]; source?: string; level?: DataRow['level']; parent?: string; village?: DataRow['village'] }>()
+  for (const row of rows) {
+    let code: string
+    let name: string
+    if (groupBy.key === joinIdentity) {
+      code = row.code
+      name = row.name
+    } else {
+      const raw = row.values[groupBy.key]
+      name = raw == null || String(raw).trim() === '' ? '(Tanpa nilai)' : String(raw).trim()
+      code = name.toLowerCase().replace(/\s+/g, ' ')
+    }
+    const existing = groups.get(code)
+    if (existing) existing.rows.push(row)
+    else groups.set(code, { code, name, rows: [row], source: row.source, ...(groupBy.key === joinIdentity ? { level: row.level, parent: row.parent, village: row.village } : {}) })
+  }
+  const result: DataRow[] = []
+  for (const group of groups.values()) {
+    const values: Values = {}
+    for (const field of fields) {
+      if (groupBy.key !== joinIdentity && field.id === groupBy.key) {
+        values[field.id] = group.name
+        continue
+      }
+      const op = groupBy.rules[field.id] ?? defaultRowAggregationOp(field)
+      values[field.id] = aggregateRowValues(field, group.rows.map(item => item.values[field.id]), op)
+    }
+    result.push({
+      code: group.code,
+      name: group.name,
+      values,
+      source: group.source,
+      ...(group.level ? { level: group.level } : {}),
+      ...(group.parent ? { parent: group.parent } : {}),
+      ...(group.village ? { village: group.village } : {}),
+    })
+  }
+  return result
+}
+
 export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData {
   const formulas = compileFormulas(dataset)
   return { ...data, rows: data.rows.map(row => {

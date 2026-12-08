@@ -8,6 +8,11 @@ export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 export const visibilitySchema = z.enum(['public', 'direct', 'link', 'invite'])
 export const aggregateSchema = z.enum(['sum', 'count', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'mode', 'ratioOfSums', 'weightedMean', 'none', 'reportedValue', 'difference', 'formula'])
 export const cardAggregationSchema = z.enum(['auto', 'sum', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'count'])
+export const rowAggregationOps = ['sum', 'mean', 'median', 'min', 'max', 'count', 'variance', 'stdev', 'list', 'mode', 'first', 'last', 'countDistinct'] as const
+export const rowAggregationOpSchema = z.enum(rowAggregationOps)
+export const numericRowAggregationOps = ['sum', 'mean', 'median', 'min', 'max', 'count', 'variance', 'stdev'] as const
+export const categoryRowAggregationOps = ['list', 'mode', 'first', 'last', 'countDistinct', 'count'] as const
+export const datetimeRowAggregationOps = ['max', 'min', 'first', 'last', 'list', 'count'] as const
 export const ruleSchema = z.object({
   op: aggregateSchema, numerator: idSchema.optional(), denominator: idSchema.optional(),
 })
@@ -30,9 +35,15 @@ export const observationLabels: Record<ObservationGrain, string> = {
   district: 'Kabupaten/kota', subdistrict: 'Kecamatan', village: 'Desa/kelurahan', sls: 'SLS',
   sub_sls: 'Sub-SLS', person: 'Individu', record: 'Baris beridentitas',
 }
+export const groupBySchema = z.object({
+  enabled: z.boolean(),
+  key: z.union([idSchema, z.literal(joinIdentity)]).default(joinIdentity),
+  rules: z.record(idSchema, rowAggregationOpSchema).default({}),
+})
 const datasetSchema = z.object({
   id: idSchema, label: z.string().trim().min(1).max(100), grain: z.enum(observationGrains).default('district'),
   fields: z.array(fieldSchema).min(1).max(50), publicDetail: z.boolean().optional(), join: joinSchema.optional(),
+  groupBy: groupBySchema.optional(),
 })
 const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'link', 'schedule'])
 export const widgetWidths = ['quarter', 'third', 'half', 'two-thirds', 'full'] as const
@@ -66,6 +77,17 @@ export const definitionSchema = z.object({
     if (new Set(dataset.fields.map(field => field.id)).size !== dataset.fields.length) issue(`ID kolom pada ${dataset.label} harus unik.`)
     const fields = activeFields(dataset)
     if (!fields.length) issue(`Gunakan setidaknya satu kolom pada ${dataset.label}.`)
+    if (dataset.groupBy?.enabled) {
+      const { key, rules } = dataset.groupBy
+      const keyField = key === joinIdentity ? undefined : fields.find(field => field.id === key && !field.formula)
+      if (key !== joinIdentity && !keyField) issue(`Pilih kolom kunci agregasi yang aktif untuk ${dataset.label}.`)
+      for (const [id, op] of Object.entries(rules)) {
+        const field = fields.find(item => item.id === id)
+        if (!field || field.formula) continue
+        const allowed: readonly string[] = isNumericUnit(field.unit) ? numericRowAggregationOps : field.unit === 'datetime' ? datetimeRowAggregationOps : categoryRowAggregationOps
+        if (!allowed.includes(op)) issue(`Aturan agregasi ${op} tidak sesuai untuk kolom ${field.label}.`)
+      }
+    }
     if (!dataset.join) continue
     const { left, right, columns } = dataset.join
     const leftSource = datasets.get(left.dataset), rightSource = datasets.get(right.dataset)
@@ -126,6 +148,8 @@ export type Definition = z.infer<typeof definitionSchema>
 export type Dataset = z.infer<typeof datasetSchema>
 export type Field = z.infer<typeof fieldSchema>
 export type DatasetJoin = z.infer<typeof joinSchema>
+export type DatasetGroupBy = z.infer<typeof groupBySchema>
+export type RowAggregationOp = z.infer<typeof rowAggregationOpSchema>
 export type Widget = z.infer<typeof widgetSchema>
 export type CardAggregation = z.infer<typeof cardAggregationSchema>
 export type Rule = z.infer<typeof ruleSchema>

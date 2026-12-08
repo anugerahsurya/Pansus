@@ -56,6 +56,7 @@ export function datasetSignature(definition: Definition) {
     const fields = enabled.map(({ id, unit, scale, formula, derived }) => [id, unit, scale, formula, derived])
     const signature: unknown[] = [dataset.id, dataset.grain, fields]
     if (dataset.join) signature.push([dataset.join.left, dataset.join.right, enabled.map(field => [field.id, dataset.join!.columns[field.id]])])
+    if (dataset.groupBy?.enabled) signature.push(['groupBy', dataset.groupBy.key, enabled.map(field => [field.id, dataset.groupBy!.rules[field.id] ?? null])])
     return signature
   }).sort((a, b) => String(a[0]).localeCompare(String(b[0])))
   return hash(JSON.stringify(signatures))

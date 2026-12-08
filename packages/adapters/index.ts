@@ -5,7 +5,7 @@ import * as xlsx from 'xlsx'
 import { activeFields, dateSchema, joinIdentity, timeSchema, type AssignmentDetailRow, type CollectionReport, type DataRow, type Dataset, type DatasetData, type Field, type Notice, type ObservationGrain, type SnapshotData, type TemplateId, type UploadMapping, type Value, type Values } from '../contracts/index'
 import { analysisFormat, initialColumnId, initialPreviewRows, type InitialColumn, type InitialSource } from '../contracts/csv-analysis'
 import { parseDateTime } from '../contracts/datetime'
-import { applyFormulas } from '../metrics/index'
+import { applyFormulas, groupDatasetRows } from '../metrics/index'
 import { findRegion, pesRegions, sumbar } from '../../templates/regions'
 
 export type InputFile = { name: string; bytes: Uint8Array }
@@ -507,6 +507,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
   if (!mappedFields.length || new Set(mappedFields).size !== mappedFields.length || !pair && mappedFields.includes(key)) invalid('MAPPING_CONFLICT', 'Pilih kolom sumber yang berbeda untuk setiap indikator.', file.name)
   const rows: DataRow[] = []
   const seen = new Set<string>()
+  const allowDuplicates = Boolean(dataset.groupBy?.enabled)
   let reported: Values | undefined
   const repairs = cellRepairs(file, mapping)
   for (const { cells, location, percentColumns } of parsed.rows) {
@@ -521,7 +522,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
       const parts = [identityPart(input), identityPart(cells[secondKey])]
       if (parts.some(part => !part)) invalid('INCOMPLETE_COMPOSITE_KEY', 'Isi kedua kolom kunci dengan nilai teks atau angka hingga 120 karakter per kolom.', location)
       const code = `pair:${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`
-      if (seen.has(code)) invalid('DUPLICATE_COMPOSITE_KEY', 'Gabungan kedua nilai kunci muncul lebih dari sekali.', location)
+      if (!allowDuplicates && seen.has(code)) invalid('DUPLICATE_COMPOSITE_KEY', 'Gabungan kedua nilai kunci muncul lebih dari sekali.', location)
       seen.add(code)
       const values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, false)]))
       rows.push({ code, name: `Baris ${rows.length + 1}`, values, source: location })
@@ -531,7 +532,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
       const name = typeof input === 'string' || typeof input === 'number' ? String(input).trim() : ''
       if (!name || name.length > 120) invalid('INVALID_PERSON', 'Isi nama atau kode petugas hingga 120 karakter.', location)
       const code = normalize(name)
-      if (seen.has(code)) invalid('DUPLICATE_PERSON', 'Identitas petugas muncul lebih dari sekali. Gunakan satu baris per orang atau pilih kolom kode yang unik.', location)
+      if (!allowDuplicates && seen.has(code)) invalid('DUPLICATE_PERSON', 'Identitas petugas muncul lebih dari sekali. Gunakan satu baris per orang atau aktifkan Agregasi baris pada Edit kolom.', location)
       seen.add(code)
       const values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, false)]))
       rows.push({ code, name, values, source: location })
@@ -549,12 +550,13 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
       reported = values
       continue
     }
-    if (seen.has(region!.code)) invalid('DUPLICATE_REGION', `Wilayah ${region!.name} muncul lebih dari sekali.`, location)
+    if (!allowDuplicates && seen.has(region!.code)) invalid('DUPLICATE_REGION', `Wilayah ${region!.name} muncul lebih dari sekali. Aktifkan Agregasi baris pada Edit kolom jika ingin menggabungkannya.`, location)
     seen.add(region!.code)
     rows.push({ ...region!, values, source: location, ...(codedGrain && codedGrain !== 'sub_sls' && { level: codedGrain }) })
   }
   if (!rows.length) invalid('EMPTY_DATA', isPerson || isRecord ? 'Tidak ada baris observasi yang dapat dibaca.' : codedGrain ? 'Tidak ada baris dengan kode BPS yang dapat dibaca.' : 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
-  return applyFormulas(dataset, { rows, reported })
+  const finalRows = dataset.groupBy?.enabled ? groupDatasetRows(dataset, rows) : rows
+  return applyFormulas(dataset, { rows: finalRows, reported })
 }
 
 export function previewSource(file: InputFile, dataset: Dataset | undefined, mapping: UploadMapping) {
@@ -609,7 +611,8 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     }))
     return { code: row.code, name: row.name, values }
   })
-  return { data: { rows }, matched, unmatched: rows.length - matched }
+  const finalRows = dataset.groupBy?.enabled ? groupDatasetRows(dataset, rows) : rows
+  return { data: applyFormulas(dataset, { rows: finalRows }), matched, unmatched: rows.length - matched }
 }
 
 function susenasBlocks(file: InputFile, datasets: Dataset[], mapping: UploadMapping): SnapshotData {
