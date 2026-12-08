@@ -130,11 +130,12 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   const savedProfile = detail.uploadProfile ?? defaultProfile
   const profilePending = profile !== savedProfile || JSON.stringify(mappings) !== JSON.stringify(detail.mappings)
   const savedInputs = detail.savedInputs
-  const matchingInputs = savedInputs?.date === date && savedInputs.time === time ? savedInputs : undefined
+  const sameCondition = Boolean(savedInputs && savedInputs.date === date && savedInputs.time === time)
+  const matchingInputs = custom ? savedInputs : (sameCondition ? savedInputs : undefined)
   const updatedFiles = slots.some(slot => files[slot.id])
   const missingFiles = slots.some(slot => slot.id !== 'sls_detail' && !files[slot.id] && !matchingInputs?.files[slot.id])
   const usesSaved = slots.some(slot => !files[slot.id] && matchingInputs?.files[slot.id])
-  const canReapply = matchingInputs?.schemaChanged && !missingFiles
+  const canReapply = Boolean(sameCondition && savedInputs?.schemaChanged && !missingFiles)
   const checkingFiles = processing && (!assignment || !error)
   const selectionReady = assignment ? batch.length >= 1 && batch.length <= 2
     : auto ? batch.length === 3 : !missingFiles && (updatedFiles || canReapply)
@@ -234,7 +235,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     try {
       await api(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition, expectedRevision, mappings: nextMappings })
       invalidateCheck()
-      setFiles(Object.fromEntries(definition.datasets.map((source, index) => [source.id, selected[index]])))
+      setFiles(Object.fromEntries(definition.datasets.filter(source => !source.join).map((source, index) => [source.id, selected[index]])))
       setMappings(nextMappings)
       setInputRevision(current => current + 1)
       onUpdate()
@@ -490,8 +491,8 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
           {!setup && <div className="import-dates form-stack">
             <div className="form-columns"><label>Tanggal kondisi<input type="date" required value={date} onChange={event => { setDate(event.target.value); invalidateCheck() }} /></label><label>Jam kondisi (WIB)<input type="time" required value={time} onChange={event => { setTime(event.target.value); invalidateCheck() }} /></label></div>
             {assignment && detail.preview && <button type="button" className="button subtle" onClick={() => { setDate(detail.preview!.condition.date); setTime(detail.preview!.condition.time); invalidateCheck() }}>Pakai kondisi ringkasan terakhir · {conditionDate(detail.preview.condition.date)} · {detail.preview.condition.time} WIB</button>}
-            {!assignment && savedInputs && !matchingInputs && <button type="button" className="button subtle" onClick={() => { invalidateCheck(); setDate(savedInputs.date); setTime(savedInputs.time) }}>Pakai kondisi terakhir · {conditionDate(savedInputs.date)} · {savedInputs.time} WIB</button>}
-            {!assignment && matchingInputs && <p className="muted-text">Berkas tersimpan bisa dipakai kembali pada kondisi ini.</p>}
+            {!assignment && savedInputs && !sameCondition && <button type="button" className="button subtle" onClick={() => { invalidateCheck(); setDate(savedInputs.date); setTime(savedInputs.time) }}>Pakai kondisi terakhir · {conditionDate(savedInputs.date)} · {savedInputs.time} WIB</button>}
+            {!assignment && matchingInputs && <p className="muted-text">{sameCondition ? 'Berkas tersimpan bisa dipakai kembali pada kondisi ini.' : 'Cukup unggah berkas yang berubah (misalnya progres harian); sumber tetap lainnya otomatis memakai berkas tersimpan terakhir.'}</p>}
           </div>}
           {!setup && initialUpload && !assignment && !auto && !workbook && slots.length > 1 &&
             <div className="actions">

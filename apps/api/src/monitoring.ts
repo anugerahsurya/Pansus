@@ -305,9 +305,16 @@ export class Monitoring {
       .sort((a, b) => byCondition(b, a) || b.version - a.version)
     let baseline: Snapshot | undefined
     if (release) {
-      const entry = history.find(item => item.date === previous)
+      const entry = history.find(item => item.date === previous) ?? history.find(item => item.date < snapshot.date)
       if (entry) baseline = db.get<Snapshot>(snapshotKey(dashboard, entry.snapshotId))
-    } else baseline = dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))!).filter(item => item.date === previous && item.demo === snapshot.demo).sort((a, b) => byCondition(b, a) || b.revision - a.revision)[0]
+    } else {
+      const earlier = dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))!)
+        .filter(item => item.date < snapshot.date && item.demo === snapshot.demo)
+        .sort((a, b) => byCondition(b, a) || b.revision - a.revision)
+      baseline = earlier.find(item => item.date === previous && item.signature === snapshot.signature)
+        ?? earlier.find(item => item.signature === snapshot.signature)
+        ?? earlier[0]
+    }
     const compatible = baseline && baseline.signature === snapshot.signature && baseline.demo === snapshot.demo ? baseline : null
     return {
       id: dashboard.id, slug: dashboard.slug, template: dashboard.template, demo: snapshot.demo,
@@ -644,12 +651,13 @@ export class Monitoring {
       const auth = this.protectUpload(db, credentials, id)
       if (!reuseSnapshot) return { ...auth, applied: undefined, schemaChanged: false }
       const snapshot = latestSnapshot(db, auth.dashboard)
-      if (auth.dashboard.template !== 'custom' || snapshot?.id !== reuseSnapshot || byCondition(condition, snapshot) !== 0) {
+      if (auth.dashboard.template !== 'custom' || snapshot?.id !== reuseSnapshot) {
         fail(409, 'SOURCE_CONDITION_CHANGED', 'Kondisi sumber tersimpan berubah. Muat ulang halaman dan periksa berkas untuk kondisi ini.')
       }
+      const sameCondition = byCondition(condition, snapshot) === 0
       const job = db.list<ImportJob>('import:').find(job => job.dashboardId === id && job.status === 'published' && job.snapshotId === snapshot.id)
       if (!job) fail(409, 'SOURCE_CONDITION_CHANGED', 'Berkas untuk kondisi ini perlu diunggah kembali.')
-      return { ...auth, applied: { ...job, files: reusableInputs(auth.dashboard, snapshot, job) }, schemaChanged: snapshot.signature !== datasetSignature(auth.dashboard.draft) }
+      return { ...auth, applied: { ...job, sameCondition, files: reusableInputs(auth.dashboard, snapshot, job) }, schemaChanged: snapshot.signature !== datasetSignature(auth.dashboard.draft) }
     })
     assertOpen(dashboard)
     const mappings = inputMappings ?? dashboard.mappings
@@ -666,7 +674,7 @@ export class Monitoring {
       }
     }
     const slots = Object.keys(files)
-    if (!slots.length && (!schemaChanged || dashboard.draft.datasets.some(dataset => !dataset.join && !Object.hasOwn(applied?.files ?? {}, dataset.id)))) {
+    if (!slots.length && (!schemaChanged || !applied?.sameCondition || dashboard.draft.datasets.some(dataset => !dataset.join && !Object.hasOwn(applied?.files ?? {}, dataset.id)))) {
       fail(422, 'FILE_REQUIRED', 'Pilih setidaknya satu berkas untuk diunggah.')
     }
     const reused = applied ? await Promise.all(dashboard.draft.datasets.filter(({ id }) => !Object.hasOwn(files, id) && Object.hasOwn(applied.files, id)).map(async ({ id: slot, label }) => {

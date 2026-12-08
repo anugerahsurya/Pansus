@@ -11,6 +11,7 @@ import { villageGroups } from './village-groups'
 
 const stateColors = ['var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))', 'var(--report-series-2, var(--bps-green))', 'var(--report-accent, var(--brand))', 'var(--report-deep, var(--brand-dark))']
 const barColors = ['var(--report-accent, var(--brand))', 'var(--report-series-2, var(--bps-green))', 'var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))']
+const deltaFmt = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 })
 const empty = { rows: [] }
 const rowLabels = {
   district: { entity: 'wilayah', rowHeader: 'Kabupaten / Kota', emptyMessage: 'Data wilayah belum tersedia.' },
@@ -415,11 +416,61 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     } catch (failure) { setError((failure as Error).message) }
     finally { setLoading(current => new Set([...current].filter(code => code !== parent))) }
   }
+  const baselineByCode = useMemo(() => {
+    const map = new Map<string, DataRow>()
+    for (const row of report.baseline?.[dataset.id]?.rows ?? []) map.set(row.code, row)
+    return map
+  }, [report.baseline, dataset.id])
+  const slsSubtitleField = useMemo(() => {
+    const fields = dataset.fields.filter(field => field.enabled !== false && field.unit === 'category')
+    return fields.find(field => /\b(?:nama sls|nama sub sls|nama jorong|jorong|sls)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
+      ?? fields.find(field => /\b(?:nama desa|nama kelurahan|desa|kelurahan)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
+  }, [dataset.fields])
   const columns = useMemo<ColumnDef<DataRow>[]>(() => [
     { id: 'name', header: areaHeader, accessorFn: row => row.name },
-    ...(widget.fields ?? []).map(id => ({ id, header: dataset.fields.find(field => field.id === id)?.label ?? id, accessorFn: (row: DataRow) => row.values[id], cell: (context: { getValue: () => unknown }) => shown(context.getValue() as Value, dataset.fields.find(field => field.id === id)?.unit) })),
+    ...(widget.fields ?? []).map(id => {
+      const field = dataset.fields.find(item => item.id === id)
+      return {
+        id,
+        header: field?.label ?? id,
+        accessorFn: (row: DataRow) => row.values[id],
+        cell: (context: { getValue: () => unknown; row: { original: DataRow } }) => {
+          const val = context.getValue() as Value
+          if (field?.unit === 'category' && typeof val === 'string' && val.includes(', ')) {
+            const parts = val.split(', ').filter(Boolean)
+            if (parts.length > 1) {
+              const preview = parts.slice(0, 3)
+              const rest = parts.length - preview.length
+              return <div className="cell-stack" title={val}>
+                {preview.map((part, idx) => <span key={idx}>{part}</span>)}
+                {rest > 0 && <small className="cell-stack-more">+{rest} lainnya</small>}
+              </div>
+            }
+          }
+          const formatted = shown(val, field?.unit)
+          if (field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
+            const prev = baselineByCode.get(context.row.original.code)?.values[id]
+            if (typeof prev === 'number' && Number.isFinite(prev)) {
+              const diff = val - prev
+              if (Math.abs(diff) > 1e-6) {
+                const sign = diff > 0 ? '+' : ''
+                let deltaText = ''
+                if (field.unit === 'percent') deltaText = `${sign}${deltaFmt.format(diff * 100)} pp`
+                else if (prev !== 0) deltaText = `${sign}${deltaFmt.format((diff / Math.abs(prev)) * 100)}%`
+                else deltaText = `${sign}${fmt.format(diff)}`
+                return <div className="cell-metric">
+                  <span>{formatted}</span>
+                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={`Sebelumnya: ${shown(prev, field.unit)}`}>{deltaText}</small>
+                </div>
+              }
+            }
+          }
+          return formatted
+        },
+      }
+    }),
     ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
-  ], [widget.fields, dataset.fields, grouped, group, areaHeader, print])
+  ], [widget.fields, dataset.fields, grouped, group, areaHeader, print, baselineByCode])
   const rows = useMemo(() => {
     const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)
@@ -482,7 +533,19 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}{villageLabel}
           </button>) : <span className={subSls ? 'region-name sub-sls-name' : 'region-name'} style={{ paddingInlineStart: people ? undefined : `${indent}px` }}>
             {!print && !term && children.has(row.id) && <button type="button" className="expand-button" aria-expanded={open} aria-label={`${open ? 'Ciutkan' : 'Buka rincian'} ${name}`} disabled={loading.has(row.id)} onClick={() => void expand(row.id)}>{open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}</button>}
-            <span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}
+            {(() => {
+              const subRaw = slsSubtitleField ? row.original.values[slsSubtitleField.id] : undefined
+              const subText = typeof subRaw === 'string' && subRaw.trim() ? subRaw.trim() : undefined
+              if (!people && subText && /^\d{10,16}$/.test(name)) {
+                return <span className="stacked-identity"><strong>{subText}</strong><small>{name}</small></span>
+              }
+              if (people && subText) {
+                const items = subText.split(', ').filter(Boolean)
+                const compact = items.length > 2 ? `${items.slice(0, 2).join(', ')} (+${items.length - 2} lainnya)` : subText
+                return <span className="stacked-identity"><strong>{name}</strong><small title={subText}>{compact}</small></span>
+              }
+              return <><span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}</>
+            })()}
           </span>}
         </th> : <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
       })}</tbody>

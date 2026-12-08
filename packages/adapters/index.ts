@@ -378,8 +378,8 @@ export function inspectInitialFile(file: InputFile): InspectedInitialSource {
     columns.find(column => column.primary && keys.has(column.index) && !column.private)
   const rate = columns.find(column => column.unit === 'percent' && /progres|progress|capaian|penyelesaian/i.test(column.header)) ??
     columns.find(column => column.unit === 'percent')
-  const actual = columns.find(column => column.unit === 'count' && /^(?:jumlah )?(?:selesai|realisasi|tercapai)\b/.test(personHeader(column.header)))
-  const target = columns.find(column => column.unit === 'count' && /^(?:jumlah )?(?:target|sasaran)\b/.test(personHeader(column.header)))
+  const actual = columns.find(column => column.unit === 'count' && /\b(?:direview|review|selesai|realisasi|tercapai|terverifikasi)\b/.test(personHeader(column.header)))
+  const target = columns.find(column => column.unit === 'count' && /\b(?:target|sasaran|jumlah record|total record|total muatan)\b/.test(personHeader(column.header)))
   const progress = rate ? { actual: rate.index } : actual && target && actual !== target && rows.some(row => numericInput(String(row.cells[target.index])) > 0)
     ? { actual: actual.index, target: target.index } : undefined
   const profile: InitialSource = { fileHash: fingerprintFile(file), rows: rows.length, sheet: parsed.sheet, headerRow: parsed.headerRow,
@@ -600,14 +600,14 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     if (lookup.has(key)) invalid('DUPLICATE_JOIN_KEY', `Kunci pada tabel pasangan untuk ${dataset.label} berulang. Pilih kolom lain yang unik.`, row.source)
     lookup.set(key, row)
   }
-  const fields = activeFields(dataset)
+  const fields = activeFields(dataset).filter(field => !field.formula)
   let matched = 0
   const rows = left.rows.map(row => {
     const other = lookup.get(valueKey(row, join.left.field))
     if (other) matched++
     const values = Object.fromEntries(fields.map(field => {
       const column = join.columns[field.id]
-      return [field.id, (column.side === 'left' ? row : other)?.values[column.field] ?? null]
+      return [field.id, column ? (column.side === 'left' ? row : other)?.values[column.field] ?? null : null]
     }))
     return { code: row.code, name: row.name, values }
   })

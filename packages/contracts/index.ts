@@ -93,16 +93,17 @@ export const definitionSchema = z.object({
     const leftSource = datasets.get(left.dataset), rightSource = datasets.get(right.dataset)
     const leftField = leftSource && activeFields(leftSource).find(field => field.id === left.field)
     const rightField = rightSource && activeFields(rightSource).find(field => field.id === right.field)
-    if (!leftSource || !rightSource || left.dataset === right.dataset || leftSource.join || rightSource.join || dataset.grain !== leftSource.grain ||
+    if (!leftSource || !rightSource || left.dataset === right.dataset || leftSource.join || rightSource.join || (!dataset.groupBy?.enabled && dataset.grain !== leftSource.grain) ||
       left.field !== joinIdentity && !leftField || right.field !== joinIdentity && !rightField) {
       issue(`Pilih dua sumber dan kolom kunci yang aktif untuk ${dataset.label}.`)
       continue
     }
     for (const field of fields) {
+      if (field.formula) continue
       const column = columns[field.id]
       const source = column && (column.side === 'left' ? leftSource : rightSource)
       const input = source && activeFields(source).find(item => item.id === column.field)
-      if (!input || !field.derived || field.formula || input.unit !== field.unit || input.scale !== field.scale || field.public && !input.public) {
+      if (!input || !field.derived || input.unit !== field.unit || input.scale !== field.scale || field.public && !input.public) {
         issue(`Kolom ${field.label} di ${dataset.label} harus terhubung ke kolom sumber yang aktif dan sesuai satuan serta aksesnya.`)
       }
     }

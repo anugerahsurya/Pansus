@@ -910,3 +910,12 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .access-preview { padding: 12px; border-radius: 8px; background: var(--subtle); }
 .access-preview p { margin: 4px 0; }
 .export-options .export-choice { justify-content: flex-start; margin: 5px; }
+.stacked-identity { display: grid; gap: 2px; line-height: 1.3; }
+.stacked-identity strong { font-weight: 600; color: var(--ink); }
+.stacked-identity small { font-size: .74rem; color: var(--muted); font-weight: 400; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-stack { display: grid; gap: 2px; line-height: 1.32; font-size: .82rem; }
+.cell-stack-more { font-size: .72rem; color: var(--brand); font-weight: 500; }
+.cell-metric { display: grid; gap: 2px; justify-items: end; line-height: 1.25; }
+.cell-delta { font-size: .72rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.cell-delta.up { background: var(--positive-bg); color: var(--green-ink); }
+.cell-delta.down { background: var(--negative-bg); color: var(--negative-ink); }

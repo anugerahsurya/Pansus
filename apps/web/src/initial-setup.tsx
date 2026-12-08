@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronDown, CloudUpload, Eye, FileSpreadsheet, Files, ListChecks, LoaderCircle, Sparkles, Unplug, X } from 'lucide-react'
-import { definitionSchema, observationGrains, observationLabels, type Dataset, type Definition, type Field, type ObservationGrain, type SnapshotData, type UploadMapping, type Widget } from '../../../packages/contracts/index'
+import { definitionSchema, joinIdentity, observationGrains, observationLabels, type Dataset, type Definition, type Field, type ObservationGrain, type RowAggregationOp, type SnapshotData, type UploadMapping, type Widget } from '../../../packages/contracts/index'
+import { isNumericUnit } from '../../../packages/contracts/fields'
 import { initialColumnId, type InitialAnalysis, type InitialSource } from '../../../packages/contracts/csv-analysis'
 import { api, type DashboardDetail } from './api'
 import { Alert } from './common'
@@ -16,6 +17,50 @@ type Choice = { visible: boolean; used: boolean; type: ColumnType }
 type ReviewSource = {
   identity?: number; pair?: { first?: number; second?: number }; grain?: ObservationGrain; label: string; progress: boolean;
   columns: Record<number, Choice>; repairs: Record<string, string>;
+}
+type AutoJoinConfig = {
+  enabled: boolean; leftSource: number; rightSource: number; leftCol: number; rightCol: number;
+  label: string; groupBy?: string; catAgg: 'list' | 'mode'; numAgg: 'sum' | 'mean';
+}
+const acronyms = new Set(['sls', 'ssls', 'subsls', 'nbs', 'bps', 'pes', 'se', 'se2026', 'ub', 'ppl', 'pml', 'id', 'nip', 'nik', 'nkk', 'npwp', 'rt', 'rw', 'kk', 'sbr', 'kpi', 'wib'])
+function formatLabel(header: string) {
+  return header.replace(/[_]+/g, ' ').trim().split(/\s+/).map(word => {
+    const clean = word.replace(/[^a-z0-9]/gi, '').toLowerCase()
+    if (acronyms.has(clean)) return word.toUpperCase()
+    return word ? word[0].toUpperCase() + word.slice(1) : word
+  }).join(' ').slice(0, 100)
+}
+const isRedundantJoinCol = (header: string) =>
+  /\b(kode prov|kode provinsi|nama prov|nama provinsi|kode kec|kode kecamatan|nama kec|nama kecamatan|kode kab|kode kabupaten|kode desa|no|nomor|email|surel|dibuat oleh|diganti oleh|tanggal dibuat|tanggal update|tipe operator)\b/i.test(header.replace(/[_-]+/g, ' '))
+const isPersonGroupCol = (header: string) =>
+  /\b(nama operator|nama petugas|petugas|operator|pencacah|pengawas|ppl|pml|mitra|pegawai)\b/i.test(header.replace(/[_-]+/g, ' '))
+
+function defaultAutoJoin(analysis: InitialAnalysis, review: ReviewSource[]): AutoJoinConfig | undefined {
+  const relation = analysis.relations.find(item => item.preferred) ?? analysis.relations[0]
+  if (!relation) return undefined
+  const fromProfile = analysis.sources[relation.from.source]
+  const toProfile = analysis.sources[relation.to.source]
+  const swap = Boolean(!fromProfile.progress && toProfile.progress)
+  const leftSource = swap ? relation.to.source : relation.from.source
+  const rightSource = swap ? relation.from.source : relation.to.source
+  const leftCol = swap ? relation.to.column : relation.from.column
+  const rightCol = swap ? relation.from.column : relation.to.column
+  const rightProfile = analysis.sources[rightSource]
+  const leftProfile = analysis.sources[leftSource]
+  const groupCandidate =
+    rightProfile.columns.find(col => col.index !== rightCol && col.distinct > 1 && col.distinct < rightProfile.rows && isPersonGroupCol(col.header))
+      ? `right:${rightProfile.columns.find(col => col.index !== rightCol && col.distinct > 1 && col.distinct < rightProfile.rows && isPersonGroupCol(col.header))!.index}`
+    : leftProfile.columns.find(col => col.index !== leftCol && col.distinct > 1 && col.distinct < leftProfile.rows && isPersonGroupCol(col.header))
+      ? `left:${leftProfile.columns.find(col => col.index !== leftCol && col.distinct > 1 && col.distinct < leftProfile.rows && isPersonGroupCol(col.header))!.index}`
+    : undefined
+  return {
+    enabled: true,
+    leftSource, rightSource, leftCol, rightCol,
+    label: groupCandidate ? 'Progres Petugas' : `${review[leftSource]?.label ?? 'Utama'} × ${review[rightSource]?.label ?? 'Pasangan'}`.slice(0, 100),
+    groupBy: groupCandidate,
+    catAgg: 'list',
+    numAgg: 'sum',
+  }
 }
 type Apply = (definition: Definition, mappings: Record<string, UploadMapping>, files: File[], expectedRevision: number) => Promise<void>
 export type InitialSetupPreview = {
@@ -41,7 +86,7 @@ function selections(profile: InitialSource, file: File): ReviewSource {
   }
 }
 
-function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: ReviewSource[], files: File[], preview = false) {
+function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: ReviewSource[], files: File[], autoJoin?: AutoJoinConfig, preview = false) {
   const datasets: Dataset[] = []
   const widgets: Widget[] = []
   const mappings: Record<string, UploadMapping> = {}
@@ -66,7 +111,7 @@ function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: Revi
       const option = choice.columns[column.index]
       const scale = option.type === 'fraction' || option.type === 'percentage' ? option.type : undefined
       const unit = option.type === 'fraction' || option.type === 'percentage' ? 'percent' : option.type
-      return { id: initialColumnId(column.index), label: column.header.slice(0, 100), unit, scale, aliases: [], public: option.visible, nullable: true }
+      return { id: initialColumnId(column.index), label: formatLabel(column.header), unit, scale, aliases: [], public: option.visible, nullable: true }
     })
     const grain = pair ? 'record' : choice.grain ?? 'record'
     datasets.push({ id, label: choice.label.trim(), grain, fields })
@@ -84,17 +129,122 @@ function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: Revi
         ...(cells.length && { repair: { fileHash: profile.fileHash, cells } }),
       }
     }
-    const visible = fields.filter(field => field.public)
-    const actual = visible.find(field => field.id === initialColumnId(profile.progress?.actual ?? -1))
-    const target = visible.find(field => field.id === initialColumnId(profile.progress?.target ?? -1))
-    const progress = choice.progress && actual && (profile.progress?.target === undefined ? actual.unit === 'percent'
-      : target && ['count', 'number'].includes(actual.unit) && actual.unit === target.unit) ? { field: actual.id, target: target?.id } : undefined
-    if (progress && actual) widgets.push({ id: `kartu_awal_${index + 1}`, version: 1, type: 'progress', title: target ? actual.label : `Rata-rata ${actual.label}`,
-      dataset: id, width: 'third', ...progress, ...(!target && { aggregation: 'mean' }) })
-    for (let at = 0; at < visible.length && at < 32; at += 16) {
-      widgets.push({ id: `tabel_awal_${index + 1}_${at / 16 + 1}`, version: 1, type: 'table', title: `${choice.label.trim()}${at ? ' (lanjutan)' : ''}`,
-        dataset: id, width: 'full', fields: visible.slice(at, at + 16).map(field => field.id),
-        ...(grain === 'person' && progress && { progressGroup: progress }) })
+    if (!autoJoin?.enabled) {
+      const visible = fields.filter(field => field.public)
+      const actual = visible.find(field => field.id === initialColumnId(profile.progress?.actual ?? -1))
+      const target = visible.find(field => field.id === initialColumnId(profile.progress?.target ?? -1))
+      const progress = choice.progress && actual && (profile.progress?.target === undefined ? actual.unit === 'percent'
+        : target && ['count', 'number'].includes(actual.unit) && actual.unit === target.unit) ? { field: actual.id, target: target?.id } : undefined
+      if (progress && actual) widgets.push({ id: `kartu_awal_${index + 1}`, version: 1, type: 'progress', title: target ? actual.label : `Rata-rata ${actual.label}`,
+        dataset: id, width: 'third', ...progress, ...(!target && { aggregation: 'mean' }) })
+      for (let at = 0; at < visible.length && at < 32; at += 16) {
+        widgets.push({ id: `tabel_awal_${index + 1}_${at / 16 + 1}`, version: 1, type: 'table', title: `${choice.label.trim()}${at ? ' (lanjutan)' : ''}`,
+          dataset: id, width: 'full', fields: visible.slice(at, at + 16).map(field => field.id),
+          ...(grain === 'person' && progress && { progressGroup: progress }) })
+      }
+    }
+  }
+  if (!preview && autoJoin?.enabled && datasets[autoJoin.leftSource] && datasets[autoJoin.rightSource]) {
+    const leftDs = datasets[autoJoin.leftSource]
+    const rightDs = datasets[autoJoin.rightSource]
+    const leftChoice = review[autoJoin.leftSource]
+    const rightChoice = review[autoJoin.rightSource]
+    const leftKey = autoJoin.leftCol === leftChoice.identity ? joinIdentity : initialColumnId(autoJoin.leftCol)
+    const rightKey = autoJoin.rightCol === rightChoice.identity ? joinIdentity : initialColumnId(autoJoin.rightCol)
+    const leftProfile = analysis.sources[autoJoin.leftSource]
+    const groupParts = autoJoin.groupBy?.split(':')
+    const groupSide = groupParts?.[0] as 'left' | 'right' | undefined
+    const groupColIndex = groupParts?.[1] != null ? Number(groupParts[1]) : undefined
+    const groupSourceFieldId = groupColIndex != null ? initialColumnId(groupColIndex) : undefined
+
+    const joinFields: Field[] = []
+    const joinColumns: Record<string, { side: 'left' | 'right'; field: string }> = {}
+    const seenLabels = new Set<string>()
+    let groupJoinedId: string | undefined
+    let actualJoinedId: string | undefined
+    let targetJoinedId: string | undefined
+    const leftActualSourceId = leftProfile.progress?.actual != null ? initialColumnId(leftProfile.progress.actual) : undefined
+    const leftTargetSourceId = leftProfile.progress?.target != null ? initialColumnId(leftProfile.progress.target) : undefined
+    const hasRatioPair = Boolean(leftActualSourceId && leftTargetSourceId)
+
+    const pushJoined = (side: 'left' | 'right', field: Field, isGroupKey = false) => {
+      const id = `gabungan_${joinFields.length + 1}`
+      joinColumns[id] = { side, field: field.id }
+      const pub = isGroupKey ? false : (field.public && !isRedundantJoinCol(field.label))
+      joinFields.push({ ...field, id, aliases: [], formula: undefined, derived: true, public: pub })
+      seenLabels.add(field.label.toLowerCase())
+      if (isGroupKey) groupJoinedId = id
+      if (side === 'left' && field.id === leftActualSourceId) actualJoinedId = id
+      if (side === 'left' && field.id === leftTargetSourceId) targetJoinedId = id
+    }
+
+    if (groupSide && groupSourceFieldId) {
+      const src = groupSide === 'left' ? leftDs : rightDs
+      const gf = src.fields.find(f => f.id === groupSourceFieldId)
+      if (gf) pushJoined(groupSide, gf, true)
+    }
+    for (const field of leftDs.fields) {
+      if (groupSide === 'left' && field.id === groupSourceFieldId) continue
+      if (hasRatioPair && field.unit === 'percent' && /progres|progress|capaian/i.test(field.label)) continue
+      if (isRedundantJoinCol(field.label)) continue
+      pushJoined('left', field)
+    }
+    for (const field of rightDs.fields) {
+      if (groupSide === 'right' && field.id === groupSourceFieldId) continue
+      if (seenLabels.has(field.label.toLowerCase()) || isRedundantJoinCol(field.label)) continue
+      if (field.public) pushJoined('right', field)
+    }
+
+    let progressJoinedId: string | undefined
+    if (actualJoinedId && targetJoinedId) {
+      progressJoinedId = 'progres'
+      joinFields.push({
+        id: progressJoinedId, label: 'Progres', unit: 'percent', aliases: [], nullable: true, public: true,
+        formula: `${actualJoinedId} / ${targetJoinedId}`,
+      })
+    }
+
+    const rules: Record<string, RowAggregationOp> = {}
+    if (groupJoinedId) {
+      for (const field of joinFields) {
+        if (field.id === groupJoinedId || field.formula) continue
+        rules[field.id] = isNumericUnit(field.unit) ? autoJoin.numAgg : field.unit === 'datetime' ? 'max' : autoJoin.catAgg
+      }
+    }
+
+    const joinedId = 'gabungan_utama'
+    const joinedGrain: ObservationGrain = groupJoinedId ? 'person' : leftDs.grain
+    const joinedDataset: Dataset = {
+      id: joinedId,
+      label: autoJoin.label.trim() || 'Progres Petugas',
+      grain: joinedGrain,
+      fields: joinFields,
+      join: { left: { dataset: leftDs.id, field: leftKey }, right: { dataset: rightDs.id, field: rightKey }, columns: joinColumns },
+      ...(groupJoinedId ? { groupBy: { enabled: true, key: groupJoinedId, rules } } : {}),
+    }
+    datasets.push(joinedDataset)
+
+    const publicJoined = joinFields.filter(field => field.public)
+    const firstNumeric = actualJoinedId ?? publicJoined.find(field => isNumericUnit(field.unit))?.id
+    if (actualJoinedId && targetJoinedId) {
+      const actualLabel = joinFields.find(f => f.id === actualJoinedId)?.label ?? 'Direview'
+      widgets.push({ id: 'kartu_progres_1', version: 1, type: 'progress', title: `Progres ${actualLabel}`, dataset: joinedId, width: 'third', field: actualJoinedId, target: targetJoinedId })
+      widgets.push({ id: 'kartu_petugas_1', version: 1, type: 'kpi', title: groupJoinedId ? 'Jumlah Petugas' : 'Jumlah Baris', dataset: joinedId, width: 'third', field: actualJoinedId, aggregation: 'count' })
+      widgets.push({ id: 'kartu_total_1', version: 1, type: 'kpi', title: `Total ${actualLabel}`, dataset: joinedId, width: 'third', field: actualJoinedId, aggregation: 'sum' })
+    } else if (firstNumeric) {
+      widgets.push({ id: 'kartu_utama_1', version: 1, type: 'kpi', title: joinFields.find(f => f.id === firstNumeric)?.label ?? 'Ringkasan', dataset: joinedId, width: 'third', field: firstNumeric })
+    }
+    if (progressJoinedId) {
+      widgets.push({ id: 'grafik_progres_1', version: 1, type: 'bars', title: groupJoinedId ? 'Progres per Petugas' : 'Capaian Progres', dataset: joinedId, width: 'full', field: progressJoinedId })
+    } else if (firstNumeric) {
+      widgets.push({ id: 'grafik_utama_1', version: 1, type: 'bars', title: groupJoinedId ? 'Capaian per Petugas' : 'Grafik Utama', dataset: joinedId, width: 'full', field: firstNumeric })
+    }
+    if (publicJoined.length) {
+      widgets.push({
+        id: 'tabel_gabungan_1', version: 1, type: 'table', title: joinedDataset.label, dataset: joinedId, width: 'full',
+        fields: publicJoined.slice(0, 16).map(field => field.id),
+        ...(joinedGrain === 'person' && actualJoinedId && targetJoinedId ? { progressGroup: { field: actualJoinedId, target: targetJoinedId } } : {}),
+      })
     }
   }
   if (JSON.stringify(mappings).length > 20_000) throw new Error('Pemetaan terlalu panjang. Kurangi koreksi di web dan perbaiki sisanya pada berkas sumber.')
@@ -110,6 +260,7 @@ export function InitialSetup({ detail, locked, apply, accept, primary, onPreview
   const [useAi, setUseAi] = useState(false)
   const [analysis, setAnalysis] = useState<InitialAnalysis>()
   const [review, setReview] = useState<ReviewSource[]>([])
+  const [autoJoin, setAutoJoin] = useState<AutoJoinConfig>()
   const [phase, setPhase] = useState<'inspect' | 'save'>()
   const [message, setMessage] = useState('')
   const [fileError, setFileError] = useState('')
@@ -129,14 +280,14 @@ export function InitialSetup({ detail, locked, apply, accept, primary, onPreview
     return () => { mounted.current = false }
   }, [])
 
-  function showPreview(result: InitialAnalysis, defaults: ReviewSource[]) {
-    const { definition, data } = prepareSetup(detail.draft, result, defaults, files, true)
+  function showPreview(result: InitialAnalysis, defaults: ReviewSource[], joinConfig?: AutoJoinConfig) {
+    const { definition, data } = prepareSetup(detail.draft, result, defaults, files, joinConfig, true)
     onPreview({ definition, data, expectedRevision: result.expectedRevision, warning: result.warning,
       needsIdentity: result.sources.some(profile => profile.identity === undefined) })
   }
 
   function replaceFiles(next: File[]) {
-    setFiles(next); setAnalysis(undefined); setMessage(''); setFileError(''); setApplied(false)
+    setFiles(next); setAnalysis(undefined); setAutoJoin(undefined); setMessage(''); setFileError(''); setApplied(false)
   }
 
   function addFiles(incoming: File[]) {
@@ -160,9 +311,11 @@ export function InitialSetup({ detail, locked, apply, accept, primary, onPreview
       files.forEach(file => form.append('files', file))
       const result = await api<InitialAnalysis>(`/admin/dashboards/${detail.id}/initial-analysis`, 'POST', form)
       const defaults = result.sources.map((profile, index) => selections(profile, files[index]))
+      const joinDefault = defaultAutoJoin(result, defaults)
       setAnalysis(result)
       setReview(defaults)
-      if (useAi && mounted.current) showPreview(result, defaults)
+      setAutoJoin(joinDefault)
+      if (useAi && mounted.current) showPreview(result, defaults, joinDefault)
     } catch (failure) { setMessage((failure as Error).message) }
     finally { setPhase(undefined) }
   }
@@ -176,7 +329,7 @@ export function InitialSetup({ detail, locked, apply, accept, primary, onPreview
     setMessage('')
     if (analysis.expectedRevision !== detail.draftRevision) { setMessage('Draf berubah sejak pemeriksaan. Periksa berkas kembali.'); return }
     try {
-      const { definition, mappings } = prepareSetup(detail.draft, analysis, review, files)
+      const { definition, mappings } = prepareSetup(detail.draft, analysis, review, files, autoJoin)
       setPhase('save')
       await apply(definition, mappings, files, analysis.expectedRevision)
       setApplied(true)
@@ -360,18 +513,48 @@ export function InitialSetup({ detail, locked, apply, accept, primary, onPreview
             </fieldset>
           </details>
         })}
-        {!!analysis.relations.length && <details className="initial-relationship">
+        {!!analysis.relations.length && <details className="initial-relationship" open={Boolean(autoJoin?.enabled) || undefined}>
           <summary className="initial-summary">
-            <span className="initial-summary-title">Kandidat relasi ({analysis.relations.length})</span>
+            <span className="initial-summary-title">Penggabungan &amp; agregasi otomatis ({analysis.relations.length} relasi cocok)</span>
             <ChevronDown className="initial-chevron" size={15} aria-hidden="true" />
           </summary>
-          <div className="initial-relation-content">
+          <div className="initial-relation-content form-stack">
             <ul className="initial-relations">{analysis.relations.map((relation, index) => <li key={index}>
               <b>{review[relation.from.source].label} · {analysis.sources[relation.from.source].columns.find(column => column.index === relation.from.column)?.header}</b>
               {' → '}{review[relation.to.source].label} · {analysis.sources[relation.to.source].columns.find(column => column.index === relation.to.column)?.header}
               {relation.preferred && ' · Disarankan Gemini'} · {relation.matched}/{relation.total} nilai unik cocok
             </li>)}</ul>
-            <p className="muted-text">Gunakan Atur sumber → Hubungkan kolom untuk menerapkan relasi yang dipilih.</p>
+            {autoJoin && <>
+              <label className="check">
+                <input type="checkbox" checked={autoJoin.enabled} disabled={disabled} onChange={event => setAutoJoin({ ...autoJoin, enabled: event.target.checked })} />
+                <strong>Gabungkan otomatis ({review[autoJoin.leftSource]?.label} + {review[autoJoin.rightSource]?.label})</strong>
+              </label>
+              {autoJoin.enabled && <>
+                <label>Nama tabel hasil<input value={autoJoin.label} maxLength={100} disabled={disabled} onChange={event => setAutoJoin({ ...autoJoin, label: event.target.value })} /></label>
+                <label>Agregasi baris berdasarkan nilai unik (opsional)
+                  <Select value={autoJoin.groupBy ?? ''} disabled={disabled} options={[
+                    { value: '', label: 'Tanpa agregasi (1 baris per kunci utama)' },
+                    ...analysis.sources[autoJoin.rightSource].columns.filter(c => c.index !== autoJoin.rightCol && c.unit === 'category').map(c => ({ value: `right:${c.index}`, label: `${review[autoJoin.rightSource].label} · ${formatLabel(c.header)} (${c.distinct} unik)` })),
+                    ...analysis.sources[autoJoin.leftSource].columns.filter(c => c.index !== autoJoin.leftCol && c.unit === 'category').map(c => ({ value: `left:${c.index}`, label: `${review[autoJoin.leftSource].label} · ${formatLabel(c.header)} (${c.distinct} unik)` })),
+                  ]} onChange={value => setAutoJoin({ ...autoJoin, groupBy: value || undefined })} />
+                </label>
+                {autoJoin.groupBy && <div className="form-columns">
+                  <label>Agregasi kolom kategorik
+                    <Select value={autoJoin.catAgg} disabled={disabled} options={[
+                      { value: 'list', label: 'Tampilkan semua kategori unik (B, C, D)' },
+                      { value: 'mode', label: 'Modus (terbanyak)' },
+                    ]} onChange={value => setAutoJoin({ ...autoJoin, catAgg: value as 'list' | 'mode' })} />
+                  </label>
+                  <label>Agregasi kolom numerik
+                    <Select value={autoJoin.numAgg} disabled={disabled} options={[
+                      { value: 'sum', label: 'Jumlah (Sum)' },
+                      { value: 'mean', label: 'Rata-rata (Mean)' },
+                    ]} onChange={value => setAutoJoin({ ...autoJoin, numAgg: value as 'sum' | 'mean' })} />
+                  </label>
+                </div>}
+                <p className="muted-text">Pada pembaruan harian berikutnya, Anda cukup mengunggah berkas progres yang berubah; berkas referensi tetap otomatis dipakai.</p>
+              </>}
+            </>}
           </div>
         </details>}
         {!applied && keyMissing && <p className="muted-text">Perbaiki kolom identitas pada sumber yang ditandai sebelum menyimpan struktur.</p>}

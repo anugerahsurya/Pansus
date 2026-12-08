@@ -344,7 +344,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         setQuery({ tab: 'editor', section: 'fields', source: value }, { replace: true })
       }} /></label>}
       {detail.template === 'custom' && <label>Nama sumber<input value={dataset.label} maxLength={100} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, label: event.target.value } : item) })} /></label>}
-      {detail.template === 'custom' && !dataset.join && <label>Satu baris mewakili<Select value={dataset.grain} options={observationGrains.map(grain => ({ value: grain, label: observationLabels[grain] }))} onChange={value => {
+      {detail.template === 'custom' && (!dataset.join || dataset.groupBy?.enabled) && <label>Satu baris mewakili<Select value={dataset.grain} options={observationGrains.map(grain => ({ value: grain, label: observationLabels[grain] }))} onChange={value => {
         const grain = value as typeof dataset.grain
         change({
           ...draft,
@@ -353,7 +353,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         })
       }} /></label>}
       <div className="editor-fields-heading"><h3>Kolom {dataset.label} <small>{dataset.fields.length}/50</small></h3>
-        {!dataset.join && <button type="button" className="button" disabled={dataset.fields.length >= 50} onClick={addField}><Plus size={16} /> Tambah kolom</button>}
+        <button type="button" className="button" disabled={dataset.fields.length >= 50} onClick={addField}><Plus size={16} /> {dataset.join ? 'Tambah kolom rumus' : 'Tambah kolom'}</button>
       </div>
       {detail.template === 'pes' && dataset.id === 'sls' && <label className="check"><input type="checkbox" checked={dataset.publicDetail ?? false} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, publicDetail: event.target.checked } : item) })} /> Izinkan pembaca membuka rincian kecamatan, desa, dan SLS</label>}
       {dataset.fields.map(field => <FieldEditor key={`${dataset.id}:${field.id}`} field={field} allFields={dataset.fields} dashboard={detail.id} dataset={dataset.id} focus={newField === field.id} removable={dataset.fields.length > 1} configurable={detail.template === 'custom'} fixed={field.derived || detail.template !== 'custom' && !field.id.startsWith('field_')} onChange={next => updateFields(dataset.fields.map(value => value.id === field.id ? next : value))} onRemove={() => {
