@@ -88,6 +88,14 @@ type DraftOptions = {
   onProgress?: (stage: CsvAnalysisStage) => void;
 }
 
+const acronyms = new Set(['sls', 'ssls', 'subsls', 'nbs', 'bps', 'pes', 'se', 'se2026', 'ub', 'ppl', 'pml', 'id', 'nip', 'nik', 'nkk', 'npwp', 'rt', 'rw', 'kk', 'sbr', 'kpi', 'wib'])
+function formatColumnLabel(header: string) {
+  return header.replace(/[_]+/g, ' ').trim().split(/\s+/).map(word => {
+    const clean = word.replace(/[^a-z0-9]/gi, '').toLowerCase()
+    if (acronyms.has(clean)) return word.toUpperCase()
+    return word ? word[0].toUpperCase() + word.slice(1) : word
+  }).join(' ').slice(0, 100)
+}
 const isCodeOrAdminHeader = (header: string) =>
   /\b(kode|kd|nbs|sls|subsls|sub sls|id|nip|nik|nkk|npwp|tahun)\b|^kd[_-]/i.test(header.replace(/[_-]/g, ' '))
 const isPublicDescriptorHeader = (header: string) =>
@@ -237,7 +245,7 @@ function designDraft(result: z.infer<typeof designSchema>, columns: Column[], de
     const id = `kolom_${column.index + 1}`
     mapping[id] = column.header
     const isPublic = isNumericUnit(unit) || (unit === 'category' && isPublicDescriptorHeader(column.header))
-    fieldsByColumn.set(column.index, { id, label: column.header.slice(0, 100), aliases: [], unit, scale, nullable: column.nullable, public: isPublic })
+    fieldsByColumn.set(column.index, { id, label: formatColumnLabel(column.header), aliases: [], unit, scale, nullable: column.nullable, public: isPublic })
   }
   const fields = [...fieldsByColumn.values()]
   if (!fields.length || fields.length > 50) fail(422, 'AI_COLUMNS', 'Draf perlu 1–50 kolom data yang dapat dipetakan selain wilayah.')
@@ -256,7 +264,7 @@ function designDraft(result: z.infer<typeof designSchema>, columns: Column[], de
   for (const pair of result.progress) {
     const actual = fieldsByColumn.get(pair.actual)
     const target = fieldsByColumn.get(pair.target)
-    if (actual?.unit !== 'count' || target?.unit !== 'count' || !/\b(target|sasaran)\b/.test(target.label) || actual.id === target.id) continue
+    if (actual?.unit !== 'count' || target?.unit !== 'count' || !/\b(target|sasaran)\b/i.test(target.label) || actual.id === target.id) continue
     widgets.push({ id: nextId('progres'), type: 'progress', title: actual.label, dataset: dataset.id, field: actual.id, target: target.id, width: 'third', version: 1 })
   }
   const tableTitle = definition.datasets.length === 1 ? dataset.grain === 'person' ? 'Rincian petugas' : 'Rincian wilayah' : `Rincian ${dataset.label}`

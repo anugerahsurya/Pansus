@@ -109,7 +109,7 @@ test('draf CSV membatasi data yang dikirim dan menjaga unit serta akses kolom', 
   })
   const output = suggestion.definition!
   assert.deepEqual(output.datasets[0].fields.map(({ label, unit, public: visible }) => [label, unit, visible]), [
-    ['target', 'count', true], ['realisasi', 'count', true], ['persentase', 'percent', true], ['catatan', 'category', false],
+    ['Target', 'count', true], ['Realisasi', 'count', true], ['Persentase', 'percent', true], ['Catatan', 'category', false],
   ])
   assert.deepEqual(output.widgets.map(widget => widget.type), ['progress', 'table'])
   assert.equal(output.datasets[0].fields[2].scale, 'percentage')
@@ -122,7 +122,7 @@ test('draf CSV membatasi data yang dikirim dan menjaga unit serta akses kolom', 
     definition: nextDefinition, dataset: nextDataset, template: 'custom', design: true, expectedRevision: 1,
   }, async () => response({ region: 0, fields: [{ column: 1, unit: 'count' }, { column: 2, unit: 'count' }], progress: [{ actual: 2, target: 1 }] }))
   assert.deepEqual(second.definition?.datasets[0], output.datasets[0])
-  assert.deepEqual(second.definition?.datasets[1].fields.map(field => field.label), ['target', 'terverifikasi'])
+  assert.deepEqual(second.definition?.datasets[1].fields.map(field => field.label), ['Target', 'Terverifikasi'])
   assert.deepEqual(second.definition?.widgets.slice(0, 2), output.widgets)
   assert.deepEqual(second.definition?.widgets.slice(2).map(widget => widget.type), ['kpi', 'kpi', 'table'])
   assert.equal(second.definition?.widgets.at(-1)?.title, 'Rincian Validasi')
