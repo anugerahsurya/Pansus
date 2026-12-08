@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { definitionSchema, type Definition, type Report, type SnapshotData } from '../../../packages/contracts/index'
 import { applyFormulas } from '../../../packages/metrics/index'
-import { DashboardWidgets, type LayoutControls } from '../../../packages/widgets/index'
-import { conditionDate, currentWib, type DashboardDetail, type Sorts } from './api'
+import { DashboardWidgets, Hero, type LayoutControls } from '../../../packages/widgets/index'
+import { currentWib, type DashboardDetail, type Sorts } from './api'
 import { Alert } from './common'
 import { AssignmentDetailsSection } from './assignment-details'
 
@@ -38,14 +38,11 @@ export function DraftPreview({ detail, draft = detail.draft, inline = false, lay
     }
   }, [draft, snapshot, sample, detail.id, detail.slug, detail.template, detail.activityStatus, detail.closedAt])
 
-  const status = sample ? 'Contoh dari berkas pilihan' : snapshot?.demo ? 'Data contoh' : !snapshot ? 'Belum ada data kegiatan' : `${conditionDate(snapshot.condition.date)} · ${snapshot.condition.time} WIB`
-  const Heading = inline ? 'h3' : 'h2'
+  const status = sample ? 'Contoh dari berkas pilihan' : snapshot?.demo ? 'Data contoh untuk penyusunan draf' : !snapshot ? 'Belum ada data kegiatan' : 'Kondisi data terakhir yang diterapkan'
   const visible = layout ? report : { ...report, definition: { ...report.definition, widgets: report.definition.widgets.filter(widget => !unavailable.has(widget.id)) } }
   return <div className={inline ? 'draft-preview draft-preview-inline' : 'draft-preview'}>
-    <header className="preview-header">
-      <p><span>{report.definition.satker}</span><span>{status}</span></p>
-      <Heading>{report.definition.title}</Heading>
-    </header>
+    <p className="preview-source">{status}</p>
+    <Hero report={report} heading={inline ? 'h3' : 'h2'} showCondition={Boolean(snapshot)} />
     {visible.definition.widgets.length || layout ? <DashboardWidgets report={visible} layout={layout && { ...layout, unavailable }} sorts={sorts} onSort={(id, sort) => setSorts(current => {
         const next = { ...current }
         if (sort) next[id] = sort

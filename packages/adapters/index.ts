@@ -224,7 +224,8 @@ export function profileAnalysisFile(file: InputFile, mapping: Pick<UploadMapping
     const allNumbers = numeric.length > 0 && numeric.every(Number.isFinite)
     const percent = allNumbers && values.some(item => String(item).trim().endsWith('%'))
     const excelPercent = allNumbers && rows.filter(row => row.percentColumns?.has(index)).length === values.length
-    const kind = !values.length ? 'empty' : values.every(parseDateTime) ? 'datetime' : !allNumbers ? 'category' : excelPercent ? 'fraction' : percent ? 'percentage' :
+    const isCodeColumn = /\b(kode|kd|nbs|sls|subsls|sub sls|id|nip|nik|nkk|npwp|tahun)\b|^kd[_-]/i.test(personHeader(header)) || values.some(item => /^0\d+$/.test(String(item).trim()))
+    const kind = !values.length ? 'empty' : values.every(parseDateTime) ? 'datetime' : (!allNumbers || isCodeColumn) ? 'category' : excelPercent ? 'fraction' : percent ? 'percentage' :
       numeric.every(item => Number.isSafeInteger(item) && item >= 0) ? 'count' : 'number'
     const identityCandidate = uniqueValues && !region && (kind === 'category' || /^(id|kode|no|nomor|nip|nik|sobat|user|akun|petugas|mitra|ppl|pml)\b/i.test(personHeader(header)))
     return { index, header, region, uniqueRegions, person, identityCandidate, kind, explicitRegion: regionHeaders.includes(header), unitInterval: allNumbers && numeric.every(item => item >= 0 && item <= 1), nullable: values.length < rows.length } as const
@@ -571,7 +572,7 @@ export function previewSource(file: InputFile, dataset: Dataset | undefined, map
     const numeric = numbers.length > 0 && numbers.every(Number.isFinite)
     const fractions = numeric && entries.every(row => row.percentColumns?.has(index))
     const percentages = numeric && (fractions || /[%]|\bpersen\b/i.test(label) || values.every(value => value.endsWith('%')))
-    const codes = values.some(value => /^0\d+$/.test(value)) || /\b(kode|id|nip|nik)\b/i.test(label.replace(/[_-]/g, ' '))
+    const codes = values.some(value => /^0\d+$/.test(value)) || /\b(kode|kd|nbs|sls|subsls|sub sls|id|nip|nik|nkk|npwp|tahun)\b|^kd[_-]/i.test(label.replace(/[_-]/g, ' '))
     const dateTime = values.length > 0 && values.every(parseDateTime)
     const unit: Field['unit'] = dateTime ? 'datetime' : percentages ? 'percent' : !numeric || codes ? 'category' :
       numbers.every(value => Number.isSafeInteger(value) && value >= 0) ? 'count' : 'number'
