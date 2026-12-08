@@ -23,6 +23,7 @@ function rawField(dataset: Dataset, mapping: UploadMapping, label: string) {
 }
 function cellText(value: Value, unit?: Field['unit']) {
   if (unit === 'datetime' && typeof value === 'string') return formatDateTime(value)
+  if (unit === 'category') return value == null || value === '' ? '—' : String(value)
   return value == null || value === '' ? '—' : typeof value === 'number' ? unit === 'percent' ? pct.format(value) : fmt.format(value) : value
 }
 

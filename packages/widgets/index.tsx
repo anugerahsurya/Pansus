@@ -23,6 +23,7 @@ const rowLabels = {
 }
 function shown(value: Value | undefined, unit?: Field['unit']) {
   if (unit === 'datetime' && typeof value === 'string') return formatDateTime(value)
+  if (unit === 'category') return value == null ? '—' : String(value)
   return value == null ? '—' : typeof value === 'number' ? unit === 'percent' ? pct.format(value) : fmt.format(value) : value
 }
 const metricTypes = new Set(['progress', 'kpi'])
