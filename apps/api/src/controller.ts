@@ -280,14 +280,29 @@ export class ControllerRoutes {
       fail(422, 'PDF_PARSE_FAILED', (error as Error).message || 'Tabel pada PDF tidak dapat dikonversi ke Excel.')
     }
   }
-  @Post('admin/dashboards/:id/ai-drafts')
+  @Post('admin/dashboards/:id/ai-clarify')
   @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5, fieldSize: 120, parts: 7 } }))
+  aiClarify(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const input = payload(z.object({
+      slot: idSchema, headerRow: z.coerce.number().int().min(1).max(10_000).optional(),
+      stopRow: z.coerce.number().int().min(2).max(10_100).optional(),
+      identity: z.string().trim().min(1).max(120).optional(),
+      sheet: z.string().min(1).max(80).optional(),
+    }), body)
+    const file = files?.[0]
+    if (!file || (file.fieldname !== 'file' && file.fieldname !== 'csv')) fail(422, 'AI_FILE_REQUIRED', 'Pilih satu berkas CSV atau Excel untuk diperiksa.')
+    return this.app.aiClarify(credentials(req), id, { name: file.originalname.slice(0, 140), bytes: file.buffer }, input)
+  }
+  @Post('admin/dashboards/:id/ai-drafts')
+  @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 7, fieldSize: 320, parts: 9 } }))
   async ai(@Req() req: Request, @Res() res: Response, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
     const input = payload(z.object({
       slot: idSchema, headerRow: z.coerce.number().int().min(1).max(10_000).optional(),
       stopRow: z.coerce.number().int().min(2).max(10_100).optional(),
       identity: z.string().trim().min(1).max(120).optional(),
       sheet: z.string().min(1).max(80).optional(),
+      grain: z.enum(['district', 'person']).optional(),
+      userFocus: z.string().trim().min(1).max(300).optional(),
     }), body)
     const file = files?.[0]
     if (!file || (file.fieldname !== 'file' && file.fieldname !== 'csv')) fail(422, 'AI_FILE_REQUIRED', 'Pilih satu berkas CSV atau Excel untuk dianalisis.')

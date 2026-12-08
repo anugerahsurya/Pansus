@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Eye, Info, Plus, Settings2, Sparkles, Wifi } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import type { Dataset, Definition, UploadMapping, Widget } from '../../../packages/contracts/index'
-import { analysisFormat, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
+import { analysisFormat, type AiClarification, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
 import { formatDateTime } from '../../../packages/contracts/datetime'
 import { widgetLabels } from '../../../packages/widgets/index'
 import { ApiError, api, conditionDate, currentWib, fmt, pct, requestCsvAnalysis, type CsvSuggestion, type DashboardDetail, type ImportJob } from './api'
@@ -89,6 +89,10 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   const reviewRef = useRef<HTMLElement>(null)
   const [aiError, setAiError] = useState('')
   const [suggestion, setSuggestion] = useState<{ slot: string; result: CsvSuggestion }>()
+  const [clarification, setClarification] = useState<{
+    slot: string; data: AiClarification; sheet: string; grain: 'district' | 'person'; identity: string; userFocus: string;
+  }>()
+  const [clarifying, setClarifying] = useState(false)
   const [applied, setApplied] = useState<{ slot: string; designed: boolean }>()
   const [convertingPdf, setConvertingPdf] = useState<string>()
   const [convertedDownloads, setConvertedDownloads] = useState<Record<string, { url: string; filename: string; rows: number; sheets: string[] }>>({})
@@ -277,7 +281,35 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     finally { setCheckingAi(false) }
   }
 
-  async function analyzeFile(slot: string) {
+  async function clarifySlot(slot: string, sheetOverride?: string) {
+    const file = files[slot]
+    if (!file || clarifying || suggesting) return
+    setClarifying(true); setAiError('')
+    const body = new FormData()
+    body.append('file', file)
+    body.append('slot', slot)
+    const sheet = sheetOverride ?? mappings[slot]?.sheet
+    if (sheet) body.append('sheet', sheet)
+    if (mappings[slot]?.headerRow) body.append('headerRow', String(mappings[slot].headerRow))
+    if (mappings[slot]?.stopRow) body.append('stopRow', String(mappings[slot].stopRow))
+    if (mappings[slot]?.region) body.append('identity', mappings[slot].region)
+    try {
+      const data = await api<AiClarification>(`/admin/dashboards/${detail.id}/ai-clarify`, 'POST', body)
+      setClarification({
+        slot, data,
+        sheet: data.selectedSheet ?? data.sheets[0] ?? '',
+        grain: data.recommendedGrain,
+        identity: data.recommendedIdentity,
+        userFocus: '',
+      })
+    } catch (failure) {
+      setAiError((failure as Error).message)
+    } finally {
+      setClarifying(false)
+    }
+  }
+
+  async function analyzeFile(slot: string, overrides?: { sheet?: string; grain?: 'district' | 'person'; identity?: string; userFocus?: string }) {
     const file = files[slot]
     if (!file || suggesting || !aiEnabled) return
     const source = aiSlots.find(item => item.id === slot)
@@ -288,16 +320,21 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     const body = new FormData()
     body.append('file', file)
     body.append('slot', slot)
-    if (source.format === 'Excel' && mappings[slot]?.sheet) body.append('sheet', mappings[slot].sheet)
+    const sheet = overrides?.sheet ?? mappings[slot]?.sheet
+    const identity = overrides?.identity ?? mappings[slot]?.region
+    if (source.format === 'Excel' && sheet) body.append('sheet', sheet)
     if (mappings[slot]?.headerRow) body.append('headerRow', String(mappings[slot].headerRow))
     if (mappings[slot]?.stopRow) body.append('stopRow', String(mappings[slot].stopRow))
-    if (mappings[slot]?.region) body.append('identity', mappings[slot].region)
+    if (identity) body.append('identity', identity)
+    if (overrides?.grain) body.append('grain', overrides.grain)
+    if (overrides?.userFocus?.trim()) body.append('userFocus', overrides.userFocus.trim())
     try {
       const result = await requestCsvAnalysis(detail.id, body, stage => {
         const progress = analysisStages[stage]
         setAnalysis(current => ({ label, percent: Math.max(current?.percent ?? 0, progress.percent), message: progress.message }))
       })
       setSuggestion({ slot, result })
+      setClarification(undefined)
       setAiStatus('ready')
       setAnalysis({ label, percent: 100, message: 'Analisis selesai. Usulan siap ditinjau.' })
     } catch (failure) {
@@ -526,7 +563,38 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
               </div>
             </div>
             <p>{analysisHint}</p>
-            {!auto && !workbook && (aiSlots.length ? <div className="actions">{aiSlots.map(slot => <button className="button primary" type="button" key={slot.id} onClick={() => void analyzeFile(slot.id)} disabled={!aiEnabled || processing || draftPending}><Sparkles size={15} aria-hidden="true" /> Analisis {slot.format} {slot.label}</button>)}</div> : null)}
+            {!auto && !workbook && (aiSlots.length ? <div className="actions">
+              {aiSlots.map(slot => <button className="button" type="button" key={`clarify-${slot.id}`} onClick={() => void clarifySlot(slot.id)} disabled={clarifying || suggesting || processing || draftPending}>{clarifying ? 'Memeriksa struktur…' : `Konfirmasi AI (Tahap 1) · ${slot.label}`}</button>)}
+              {aiSlots.map(slot => <button className="button primary" type="button" key={slot.id} onClick={() => void analyzeFile(slot.id)} disabled={!aiEnabled || processing || draftPending}><Sparkles size={15} aria-hidden="true" /> Analisis {slot.format} {slot.label}</button>)}
+            </div> : null)}
+            {clarification && <div className="form-stack component-editor-panel" role="region" aria-label="Konfirmasi AI Tahap 1">
+              <div className="component-editor-header">
+                <div><h3>Konfirmasi Implementasi (AI Tahap 1)</h3><p className="muted-text">{clarification.data.summary}</p></div>
+                <button type="button" className="button subtle compact-btn" onClick={() => setClarification(undefined)}>Tutup</button>
+              </div>
+              {clarification.data.questions.map(q => <p key={q} className="muted-text">• {q}</p>)}
+              {clarification.data.sheets.length > 1 && <label>Lembar Excel (Sheet)<Select value={clarification.sheet} options={clarification.data.sheets.map(name => ({ value: name, label: name }))} onChange={value => {
+                setMapping(clarification.slot, 'sheet', value)
+                void clarifySlot(clarification.slot, value)
+              }} /></label>}
+              {clarification.data.identityOptions.length > 0 && <label>Tingkat data & kolom kunci<Select value={`${clarification.grain}:${clarification.identity}`} options={clarification.data.identityOptions.map(opt => ({ value: `${opt.grain}:${opt.header}`, label: opt.label }))} onChange={value => {
+                const sep = value.indexOf(':')
+                const grain = value.slice(0, sep) as 'district' | 'person'
+                const identity = value.slice(sep + 1)
+                setClarification(current => current && { ...current, grain, identity })
+              }} /></label>}
+              {clarification.data.codeColumns.length > 0 && <p className="muted-text"><b>Kolom kode (disimpan sebagai teks/string):</b> {clarification.data.codeColumns.join(', ')}</p>}
+              {clarification.data.metricColumns.length > 0 && <p className="muted-text"><b>Metrik utama (untuk kartu & grafik):</b> {clarification.data.metricColumns.join(', ')}</p>}
+              <label>Fokus dashboard / instruksi tambahan (opsional)<input value={clarification.userFocus} maxLength={300} placeholder="Contoh: Tampilkan Jumlah SLS dikerjakan, progres direview/target, dan tabel per petugas" onChange={event => setClarification(current => current && { ...current, userFocus: event.target.value })} /></label>
+              <div className="actions">
+                <button type="button" className="button primary" disabled={!aiEnabled || suggesting || processing || draftPending} onClick={() => void analyzeFile(clarification.slot, {
+                  sheet: clarification.sheet || undefined,
+                  grain: clarification.grain,
+                  identity: clarification.identity || undefined,
+                  userFocus: clarification.userFocus || undefined,
+                })}><Sparkles size={15} aria-hidden="true" /> Susun Dashboard (AI Tahap 2)</button>
+              </div>
+            </div>}
             {!auto && <details className="mapping"><summary><Settings2 size={16} aria-hidden="true" /> Pemetaan berkas</summary><p>Opsional: tentukan lembar, baris judul, atau kolom identitas secara manual jika ingin menyesuaikan.</p>
               {slots.map(slot => <details className="mapping-slot" key={slot.id}><summary>{slot.label}</summary>
                 <div className="form-stack mapping-fields">

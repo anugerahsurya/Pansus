@@ -13,7 +13,7 @@ import { account, audit, datasetSignature, fail, hash, now, permissions, superad
 import type { Records, Store } from './store'
 import { openObjects, type Objects } from './objects'
 import { JobQueue } from './queues'
-import { cachedGeminiStatus, checkGeminiStatus, geminiAvailable, getGeminiSettingsSummary, setGeminiApiKey, suggestCsv, suggestInitialLayout } from './gemini'
+import { cachedGeminiStatus, checkGeminiStatus, clarifyAnalysisFile, geminiAvailable, getGeminiSettingsSummary, setGeminiApiKey, suggestCsv, suggestInitialLayout } from './gemini'
 import { labelBpsRow } from './location-reference'
 
 export type Credentials = { session?: string; shared?: string }
@@ -480,7 +480,18 @@ export class Monitoring {
     })
   }
 
-  async aiDraft(credentials: Credentials, id: string, file: InputFile, input: { slot: string; sheet?: string; headerRow?: number; stopRow?: number; identity?: string }, onProgress?: (stage: CsvAnalysisStage) => void) {
+  async aiClarify(credentials: Credentials, id: string, file: InputFile, input: { slot: string; sheet?: string; headerRow?: number; stopRow?: number; identity?: string }) {
+    const { dashboard } = await this.store.read(db => this.protect(db, credentials, id))
+    assertOpen(dashboard)
+    const dataset = dashboard.draft.datasets.find(item => item.id === input.slot)
+    if (!dataset || dataset.join) fail(422, 'AI_SLOT', 'Pilih sumber berkas yang tersedia pada draf.')
+    try { return clarifyAnalysisFile(file, input) }
+    catch (error) {
+      if (error instanceof ImportError) fail(422, error.notice.code, error.message, error.notice.location)
+      throw error
+    }
+  }
+  async aiDraft(credentials: Credentials, id: string, file: InputFile, input: { slot: string; sheet?: string; headerRow?: number; stopRow?: number; identity?: string; grain?: 'district' | 'person'; userFocus?: string }, onProgress?: (stage: CsvAnalysisStage) => void) {
     const { user, dashboard, snapshot, manage } = await this.store.read(db => {
       const auth = this.protectUpload(db, credentials, id)
       return { ...auth, snapshot: latestSnapshot(db, auth.dashboard), manage: canManage(db, auth.user, auth.dashboard) }

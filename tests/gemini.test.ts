@@ -51,7 +51,7 @@ test('Gemini menganalisis lembar XLSX dan XLS dengan persen Excel yang tersimpan
     })
     assert.equal(suggestion.mapping.sheet, 'Progres Petugas')
     assert.equal(suggestion.mapping.headerRow, 2)
-    assert.deepEqual(suggestion.definition?.widgets.map(widget => widget.type), ['progress', 'bars', 'table'])
+    assert.deepEqual(suggestion.definition?.widgets.map(widget => widget.type), ['progress', 'kpi', 'bars', 'table'])
     assert.equal(suggestion.definition?.widgets.find(widget => widget.type === 'table')?.progressGroup?.field, 'kolom_2')
     const dataset = suggestion.definition!.datasets[0]
     assert.equal(dataset.fields[0].scale, 'fraction')
@@ -154,7 +154,7 @@ test('rekomendasi menyusun kartu, grafik, dan tabel untuk banyak wilayah, kompos
   })
   assert.equal(suggested.grain, 'person')
   assert.equal(suggested.rows, 100)
-  assert.deepEqual(suggested.definition?.widgets.map(widget => widget.type), ['progress', 'bars', 'table'])
+  assert.deepEqual(suggested.definition?.widgets.map(widget => widget.type), ['progress', 'kpi', 'bars', 'table'])
   assert.deepEqual(suggested.definition?.widgets.find(widget => widget.type === 'table')?.progressGroup, { field: 'kolom_2' })
 
   const customIdentity = ['kode akun,target,selesai\nAKUN01,10,8\nAKUN02,10,5\nAKUN03,10,10'].join('\n')
@@ -165,5 +165,5 @@ test('rekomendasi menyusun kartu, grafik, dan tabel untuk banyak wilayah, kompos
   assert.equal(individual.grain, 'person')
   assert.equal(individual.rows, 3)
   assert.equal(individual.mapping.region, 'kode akun')
-  assert.deepEqual(individual.definition?.widgets.map(widget => widget.type), ['progress', 'bars', 'table'])
+  assert.deepEqual(individual.definition?.widgets.map(widget => widget.type), ['progress', 'kpi', 'bars', 'table'])
 })

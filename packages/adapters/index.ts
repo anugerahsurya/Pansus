@@ -230,7 +230,7 @@ export function profileAnalysisFile(file: InputFile, mapping: Pick<UploadMapping
     const identityCandidate = uniqueValues && !region && (kind === 'category' || /^(id|kode|no|nomor|nip|nik|sobat|user|akun|petugas|mitra|ppl|pml)\b/i.test(personHeader(header)))
     return { index, header, region, uniqueRegions, person, identityCandidate, kind, explicitRegion: regionHeaders.includes(header), unitInterval: allNumbers && numeric.every(item => item >= 0 && item <= 1), nullable: values.length < rows.length } as const
   })
-  return { headerRow: parsed.headerRow!, sheet: parsed.sheet, columns }
+  return { headerRow: parsed.headerRow!, sheet: parsed.sheet, sheets: parsed.sheets, columns }
 }
 
 function match(headers: string[], aliases: string[], label: string, location: string, optional = false) {

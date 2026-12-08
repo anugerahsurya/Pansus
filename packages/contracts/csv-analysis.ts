@@ -12,6 +12,20 @@ export type CsvAnalysisEvent<T> =
   | { type: 'result'; data: T }
   | { type: 'error'; status: number; message: string; code?: string }
 
+export type AiClarification = {
+  sheets: string[]
+  selectedSheet?: string
+  hasRegion: boolean
+  hasIndividual: boolean
+  recommendedGrain: 'district' | 'person'
+  recommendedIdentity: string
+  identityOptions: { header: string; grain: 'district' | 'person'; label: string }[]
+  codeColumns: string[]
+  metricColumns: string[]
+  questions: string[]
+  summary: string
+}
+
 export type InitialColumn = {
   index: number; header: string; unit: Field['unit']; scale?: Field['scale']; private: boolean;
   primary: boolean; grain?: ObservationGrain; filled: number; distinct: number;
