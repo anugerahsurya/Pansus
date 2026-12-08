@@ -154,7 +154,7 @@ svg { flex-shrink: 0; }
 :root[data-mode='dark'] .dashboard-content.theme-plum { --report-accent: #9ed8ae; --report-deep: #c4ebd0; --report-tint: #233b35; --report-series-2: #50aeb7; --report-series-3: #d69c5f; --report-series-4: #a4a8e5; }
 :root[data-mode='dark'] .dashboard-content.theme-economy { --report-accent: #f7a36a; --report-deep: #ffcfac; --report-tint: #432e2a; --report-series-2: #78aee1; --report-series-3: #81b797; --report-series-4: #b693cd; }
 :root[data-mode='dark'] .dashboard-content.theme-slate { --report-accent: #a8b6ef; --report-deep: #d0d9f4; --report-tint: #2d354e; --report-series-2: #79b8bf; --report-series-3: #dfad7a; --report-series-4: #bf9acc; }
-.hero { position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius); background: var(--hero-bg, var(--brand)); color: #fff; }
+.hero { position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius); background: var(--hero-bg, var(--brand)); color: #fff; margin-bottom: 22px; box-shadow: 0 6px 20px rgba(0, 43, 106, .12); }
 .hero::before {
   content: ''; position: absolute; inset: 0 0 0 auto; width: clamp(190px, 59%, 780px); z-index: -1; pointer-events: none; opacity: .16;
   background: repeating-radial-gradient(ellipse at 91% -18%, transparent 0 13px, var(--hero-pattern-line, #fff) 14px 15px, transparent 16px 22px),
