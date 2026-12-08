@@ -622,8 +622,9 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
   </div>
   const groups: { kind: 'metric' | 'table' | 'other'; items: Widget[] }[] = []
   for (const item of definition.widgets) {
+    const topCard = metricTypes.has(item.type) || (item.type === 'text' && item.width !== 'full')
     const kind = item.type === 'table' && (print || item.width === 'full') ? 'table' :
-      metricTypes.has(item.type) && groups.every(group => group.kind === 'metric') ? 'metric' : 'other'
+      topCard && groups.every(group => group.kind === 'metric') ? 'metric' : 'other'
     const last = groups.at(-1)
     if (last?.kind === kind) last.items.push(item)
     else groups.push({ kind, items: [item] })
