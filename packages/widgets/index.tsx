@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, Che
 import type { CollectionReport, DataRow, Dataset, Field, Report, Value, Widget } from '../contracts/index'
 import { formatDateTime } from '../contracts/datetime'
 import { groupedBarLimit, singleBarLimit } from '../contracts/visualization'
-import { aggregate, delta, evaluateCardFormula, indicator, interpolateTemplate, previousDay, progressBand, progressBands, progressRate, sortRows, weightedTarget, type ProgressBand } from '../metrics/index'
+import { aggregate, delta, evaluateCardFilter, evaluateCardFormula, indicator, interpolateTemplate, previousDay, progressBand, progressBands, progressRate, sortRows, weightedTarget, type ProgressBand } from '../metrics/index'
 import { pesPace, pesRegions } from '../../templates/regions'
 import { api, conditionDate, fmt, pct, type Sorts } from '../../apps/web/src/api'
 import { villageGroups } from './village-groups'
@@ -210,10 +210,13 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
   const previous = report.baseline?.[dataset.id]
   const field = dataset.fields.find(item => item.id === widget.field)
   const cardFormula = widget.formula?.trim() || undefined
-  const result = cardFormula
-    ? { ...evaluateCardFormula(cardFormula, dataset, data), actual: null, target: null }
-    : indicator(data, dataset, widget.field!, widget.target, widget.aggregation)
-  const change = delta(data, previous, dataset, widget.field ?? '', widget.target, widget.aggregation, cardFormula)
+  const cardFilter = widget.filter
+  const result = cardFilter
+    ? evaluateCardFilter(data, dataset, cardFilter, widget.type === 'progress')
+    : cardFormula
+      ? { ...evaluateCardFormula(cardFormula, dataset, data), actual: null, target: null }
+      : indicator(data, dataset, widget.field!, widget.target, widget.aggregation)
+  const change = delta(data, previous, dataset, widget.field ?? '', widget.target, widget.aggregation, cardFormula, cardFilter, widget.type === 'progress')
   const value = result.value
   const ratio = typeof value === 'number' && result.percent ? value : null
   const metricColor = dataset.id === 'nonub' ? ' metric-green' : dataset.id === 'ub' ? ' metric-orange' : ''
@@ -237,12 +240,15 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
   return <article className={'panel metric' + metricColor}>
     <div className="metric-head"><div><span className="metric-label">{dataset.label}</span><h3>{widget.title}</h3></div>
       {!print && <CardDetails title={widget.title} dataset={dataset} report={report}>{() => {
-        const h1 = previous && (cardFormula
-          ? evaluateCardFormula(cardFormula, dataset, previous).value
-          : indicator(previous, dataset, widget.field!, widget.target, widget.aggregation).value)
+        const h1 = previous && (cardFilter
+          ? evaluateCardFilter(previous, dataset, cardFilter, widget.type === 'progress').value
+          : cardFormula
+            ? evaluateCardFormula(cardFormula, dataset, previous).value
+            : indicator(previous, dataset, widget.field!, widget.target, widget.aggregation).value)
         const label = field?.label ?? widget.title
         const target = widget.target
-        const methodText = cardFormula ? `Rumus kartu: ${cardFormula}` :
+        const opSym: Record<string, string> = { gte: '≥', gt: '>', eq: '=', lte: '≤', lt: '<', neq: '≠' }
+        const methodText = cardFilter ? `Cara hitung: jumlah ${entity} dengan ${fieldLabel(dataset, cardFilter.field)} ${opSym[cardFilter.op] ?? cardFilter.op} ${cardFilter.value} dari total ${data.rows.length} ${entity}.` : cardFormula ? `Rumus kartu: ${cardFormula}` :
           target ? `Cara hitung: jumlah ${label} dibagi jumlah ${fieldLabel(dataset, target)} pada ${entity} dengan kedua angka tersedia.` :
           widget.aggregation && widget.aggregation !== 'auto' ? `Cara hitung: ${aggText[widget.aggregation]} ${label} dari ${entity} yang memiliki nilai.` :
           result.percent ? (people ? 'Cara hitung: rata-rata dari seluruh petugas yang memiliki nilai.' : 'Angka provinsi memakai rekap resmi dari sumber. Tabel menampilkan angka tiap wilayah.') : `Cara hitung: jumlah ${label} dari ${entity} yang memiliki nilai.`
@@ -268,7 +274,7 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
     <div className="metric-amount"><strong>{shown(value, result.percent ? 'percent' : 'number')}</strong>{difference != null &&
       <span className={'delta ' + (!direction ? 'delta-none' : direction === 'Turun' ? 'delta-down' : 'delta-up')}>{direction === 'Turun' ? <ArrowDown size={12} aria-hidden="true" /> : direction && <ArrowUp size={12} aria-hidden="true" />} {deltaLabel}</span>}</div>
     {widget.type === 'progress' && <div className="progress-track" aria-hidden="true"><span className="chart-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, ratio ?? 0))})` }} /></div>}
-    <div className="metric-foot">{widget.target && !cardFormula ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {dataset.grain === 'sub_sls' ? 'assignment' : 'target'}</span> : <span>{result.reason ?? `${result.coverage} ${entity} tercatat`}</span>}<span className="comparison-reason">{comparisonReason ?? 'vs. H−1'}</span></div>
+    <div className="metric-foot">{cardFilter ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {entity}</span> : widget.target && !cardFormula ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {dataset.grain === 'sub_sls' ? 'assignment' : 'target'}</span> : <span>{result.reason ?? `${result.coverage} ${entity} tercatat`}</span>}<span className="comparison-reason">{comparisonReason ?? 'vs. H−1'}</span></div>
     {pace !== null && <div className="metric-foot pace" title={ratio != null && ratio >= pace ? 'Mencapai target waktu' : 'Di bawah target waktu'}><span>Target waktu</span><b>{pct.format(pace)}</b></div>}
   </article>
 }

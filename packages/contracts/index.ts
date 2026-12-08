@@ -14,6 +14,12 @@ export const numericRowAggregationOps = ['sum', 'mean', 'median', 'min', 'max', 
 export const percentRowAggregationOps = ['mean', 'median', 'min', 'max', 'count', 'variance', 'stdev'] as const
 export const categoryRowAggregationOps = ['list', 'mode', 'first', 'last', 'countDistinct', 'count'] as const
 export const datetimeRowAggregationOps = ['max', 'min', 'first', 'last', 'list', 'count'] as const
+export const cardFilterOpSchema = z.enum(['gte', 'gt', 'eq', 'lte', 'lt', 'neq'])
+export const cardFilterSchema = z.object({
+  field: idSchema,
+  op: cardFilterOpSchema,
+  value: z.union([z.number(), z.string().trim().min(1).max(120)]),
+})
 export const ruleSchema = z.object({
   op: aggregateSchema, numerator: idSchema.optional(), denominator: idSchema.optional(),
 })
@@ -57,6 +63,7 @@ const widgetSchema = z.object({
   target: idSchema.optional(), description: z.string().max(1000).optional(),
   aggregation: cardAggregationSchema.optional(),
   formula: z.string().trim().min(1).max(256).optional(),
+  filter: cardFilterSchema.optional(),
   url: z.url({ protocol: /^https?$/ }).max(500).optional(),
   provinceFooter: z.object({ enabled: z.boolean(), rules: z.record(idSchema, ruleSchema) }).optional(),
   progressGroup: z.object({ field: idSchema, target: idSchema.optional() }).optional(),
@@ -119,10 +126,11 @@ export const definitionSchema = z.object({
     const dataset = widget.dataset && datasets.get(widget.dataset)
     if (!dataset) { issue(`Pilih dataset untuk ${widget.title}.`); continue }
     const fields = new Map(activeFields(dataset).map(field => [field.id, field]))
-    const hasCardFormula = ['progress', 'kpi'].includes(widget.type) && Boolean(widget.formula)
+    const hasCardFormula = ['progress', 'kpi'].includes(widget.type) && (Boolean(widget.formula) || Boolean(widget.filter))
     const ids = [widget.field, widget.target, ...(widget.fields ?? [])].filter(Boolean) as string[]
     if (!hasCardFormula && (!ids.length || ids.some(id => !fields.get(id)?.public))) issue(`Pilih kolom publik yang tersedia untuk ${widget.title}.`)
     if (hasCardFormula && ids.some(id => !fields.get(id)?.public)) issue(`Pilih kolom publik yang tersedia untuk ${widget.title}.`)
+    if (widget.filter && !fields.get(widget.filter.field)?.public) issue(`Pilih kolom publik untuk syarat hitung pada ${widget.title}.`)
     if (['progress', 'kpi', 'bars'].includes(widget.type) && !hasCardFormula && !widget.field) issue(`Pilih indikator utama untuk ${widget.title}.`)
     if (['table', 'donut'].includes(widget.type) && !widget.fields?.length) issue(`Pilih kolom untuk ${widget.title}.`)
     if (widget.type !== 'table' && ids.some(id => !isNumericUnit(fields.get(id)?.unit))) issue(`Pilih indikator numerik untuk ${widget.title}.`)
@@ -155,6 +163,8 @@ export type DatasetGroupBy = z.infer<typeof groupBySchema>
 export type RowAggregationOp = z.infer<typeof rowAggregationOpSchema>
 export type Widget = z.infer<typeof widgetSchema>
 export type CardAggregation = z.infer<typeof cardAggregationSchema>
+export type CardFilter = z.infer<typeof cardFilterSchema>
+export type CardFilterOp = z.infer<typeof cardFilterOpSchema>
 export type Rule = z.infer<typeof ruleSchema>
 export type Visibility = z.infer<typeof visibilitySchema>
 export type Value = number | string | null

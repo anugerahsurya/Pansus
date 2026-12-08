@@ -1,4 +1,4 @@
-import { activeFields, joinIdentity, type CardAggregation, type DataRow, type Dataset, type DatasetData, type Field, type RowAggregationOp, type Rule, type Value, type Values, type Widget } from '../contracts/index'
+import { activeFields, joinIdentity, type CardAggregation, type CardFilter, type DataRow, type Dataset, type DatasetData, type Field, type RowAggregationOp, type Rule, type Value, type Values, type Widget } from '../contracts/index'
 import { isNumericUnit } from '../contracts/fields'
 import { compileFormulas, computeStat, evaluate, evaluateCardFormula } from './formula'
 export { evaluateCardFormula, interpolateTemplate } from './formula'
@@ -179,8 +179,42 @@ export function indicator(data: DatasetData, dataset: Dataset, field: string, ta
   return { ...metric, actual: null, target: null, percent: isPercent }
 }
 
-export function delta(current: DatasetData, previous: DatasetData | undefined, dataset: Dataset, field: string, target?: string, aggregation?: CardAggregation, cardFormula?: string) {
+export function evaluateCardFilter(data: DatasetData, dataset: Dataset, filter: CardFilter, asPercent = false): { value: number | null; actual: number; target: number; coverage: number; percent: boolean; reason?: string } {
+  const field = dataset.fields.find(item => item.id === filter.field)
+  const total = data.rows.length
+  if (!field) return { value: null, actual: 0, target: total, coverage: 0, percent: asPercent, reason: 'Kolom syarat tidak ditemukan.' }
+  let matched = 0
+  const rawNum = typeof filter.value === 'number' ? filter.value : Number(String(filter.value).replace(/\s*%$/, '').replace(',', '.'))
+  const threshold = field.unit === 'percent' && Number.isFinite(rawNum) && Math.abs(rawNum) > 1 ? rawNum / 100 : rawNum
+  const needle = String(filter.value).trim().toLowerCase()
+  for (const row of data.rows) {
+    const val = row.values[filter.field]
+    if (val === null || val === undefined || val === '') continue
+    if (isNumericUnit(field.unit) && typeof val === 'number' && Number.isFinite(threshold)) {
+      const ok = filter.op === 'gte' ? val >= threshold - 1e-9
+        : filter.op === 'gt' ? val > threshold + 1e-9
+        : filter.op === 'lte' ? val <= threshold + 1e-9
+        : filter.op === 'lt' ? val < threshold - 1e-9
+        : filter.op === 'eq' ? Math.abs(val - threshold) <= 1e-9
+        : Math.abs(val - threshold) > 1e-9
+      if (ok) matched++
+    } else {
+      const text = String(val).trim().toLowerCase()
+      const ok = filter.op === 'neq' ? text !== needle : text === needle
+      if (ok) matched++
+    }
+  }
+  const value = asPercent ? (total > 0 ? matched / total : null) : matched
+  return { value, actual: matched, target: total, coverage: total, percent: asPercent }
+}
+
+export function delta(current: DatasetData, previous: DatasetData | undefined, dataset: Dataset, field: string, target?: string, aggregation?: CardAggregation, cardFormula?: string, cardFilter?: CardFilter, asPercent = false) {
   if (!previous) return { value: null, reason: 'Kondisi H−1 belum tersedia.' }
+  if (cardFilter) {
+    const now = evaluateCardFilter(current, dataset, cardFilter, asPercent).value
+    const before = evaluateCardFilter(previous, dataset, cardFilter, asPercent).value
+    return number(now) && number(before) ? { value: now - before, reason: null } : { value: null, reason: 'Angka pembanding belum tersedia.' }
+  }
   if (cardFormula) {
     const now = evaluateCardFormula(cardFormula, dataset, current).value
     const before = evaluateCardFormula(cardFormula, dataset, previous).value

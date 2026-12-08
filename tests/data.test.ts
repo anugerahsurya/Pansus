@@ -4,7 +4,7 @@ import * as xlsx from 'xlsx'
 import { definitionSchema, templateIds, type Dataset, type DatasetData, type UploadMapping } from '../packages/contracts/index'
 import { formatDateTime } from '../packages/contracts/datetime'
 import { evaluate, compileFormulas, evaluateCardFormula, interpolateTemplate, parseFormula } from '../packages/metrics/formula'
-import { aggregate, delta, indicator, previousDay, sortRows, targetRatio, weightedTarget } from '../packages/metrics/index'
+import { aggregate, delta, evaluateCardFilter, indicator, previousDay, sortRows, targetRatio, weightedTarget } from '../packages/metrics/index'
 import { ImportError, inspectInitialFile, normalizeUpload, previewSource, profileAnalysisFile, readDataset } from '../packages/adapters/index'
 import { exampleFiles } from '../fixtures/synthetic/index'
 import { templateDefinition } from '../templates/index'
@@ -327,4 +327,11 @@ test('agregasi baris berdasarkan nilai unik kolom (kategori list/mode & numerik 
   assert.equal(userB.values.direview, 25)
   assert.equal(userB.values.target, 100)
   assert.ok(Math.abs(Number(userB.values.progres) - 0.25) < 1e-10)
+  const completed = evaluateCardFilter(data.petugas, dataset, { field: 'progres', op: 'gte', value: 40 }, false)
+  assert.equal(completed.value, 1)
+  assert.equal(completed.target, 2)
+  const completedPct = evaluateCardFilter(data.petugas, dataset, { field: 'progres', op: 'gte', value: 40 }, true)
+  assert.equal(completedPct.value, 0.5)
+  const byStatus = evaluateCardFilter(data.petugas, dataset, { field: 'status', op: 'eq', value: 'Selesai' }, false)
+  assert.equal(byStatus.value, 1)
 })

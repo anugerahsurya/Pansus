@@ -337,7 +337,7 @@ export function inspectInitialFile(file: InputFile): InspectedInitialSource {
     const words = personHeader(header)
     const geo = geographyHeader(words)
     const personal = personHeaders.includes(words) || /\b(?:individu|orang|petugas|pegawai|pencacah|pengawas|responden|peserta|siswa|mahasiswa|karyawan|person|employee|user)\b/.test(words)
-    const coded = /\b(?:id|kode|code|key|nomor|nik|nip)\b/.test(words) || values.some(value => /^0\d+$/.test(value))
+    const coded = /\b(?:id|kode|code|key|no|nomor|nik|nip)\b/.test(words) || values.some(value => /^0\d+$/.test(value))
     const inferredBps = geo && geo !== 'sub_sls' && values.every(value => bpsObservation(value, 'sub_sls')) ? 'sub_sls' : geo
     const meaningful = entries.filter(entry => !province(entry.input))
     let grain: ObservationGrain | undefined

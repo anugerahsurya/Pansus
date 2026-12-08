@@ -76,9 +76,19 @@ function pairPartners(profile: InitialSource, first: number | undefined) {
   return (profile.identityPairs ?? []).flatMap(([a, b]) => a === first ? [b] : b === first ? [a] : [])
 }
 
+function cleanSourceLabel(filename: string) {
+  const base = filename
+    .replace(/\.[^.]+$/, '')
+    .replace(/[-_ ]+\d{4}[-_]\d{2}[-_]\d{2}(?:[-_ ]+\d{4,6})?/g, '')
+    .replace(/[-_ ]+\d{8,14}/g, '')
+    .replace(/[-_]+/g, ' ')
+    .trim()
+  return formatLabel(base || 'Sumber data')
+}
+
 function selections(profile: InitialSource, file: File): ReviewSource {
   return {
-    label: file.name.replace(/\.[^.]+$/, '').slice(0, 100).trim() || 'Sumber data',
+    label: cleanSourceLabel(file.name),
     identity: profile.identity, grain: profile.grain, progress: Boolean(profile.progress), repairs: {},
     columns: Object.fromEntries(profile.columns.map((column, index) => [column.index, {
       visible: !column.private, used: index < 50, type: column.unit === 'percent' ? column.scale ?? 'percentage' : column.unit,

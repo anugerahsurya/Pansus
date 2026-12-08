@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowDown, ArrowUp, BarChart3, Check, FileText, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
-import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
+import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type CardFilterOp, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
 import { donutCategoryLimit, groupedBarLimit, singleBarLimit } from '../../../packages/contracts/visualization'
 import { widgetLabels } from '../../../packages/widgets/index'
@@ -485,13 +485,47 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
       <label>Dibagi dengan<Select value={widget.target ?? ''} options={[{ value: '', label: 'Nilai langsung' }, ...choiceOptions]} onChange={value => onChange({ ...widget, target: value || undefined })} /></label>
     </div>}
     {isCard && !widget.target && <div className="form-stack">
-      <label>Cara hitung kartu<Select value={widget.aggregation ?? 'auto'} options={cardAggOptions} onChange={value => onChange({ ...widget, aggregation: value === 'auto' ? undefined : value as CardAggregation })} /></label>
-      <label>Rumus khusus kartu (opsional)<input value={widget.formula ?? ''} maxLength={256} placeholder="contoh: sum(<kolom_1>), stdev(<kolom_2>), variance(<kolom_2>), <kolom_1>[0]" onChange={event => onChange({ ...widget, formula: event.target.value || undefined })} /></label>
-      <p className="muted-text">Mendukung <code>sum</code>, <code>mean</code>, <code>median</code>, <code>min</code>, <code>max</code>, <code>variance</code>, <code>stdev</code>, <code>count</code>, dan indeks baris <code>&lt;kolom&gt;[0]</code>.</p>
-      {available.length > 0 && <div className="formula-chips" aria-label="Sisipkan rumus kartu">
-        {['sum', 'mean', 'stdev', 'variance', 'min', 'max'].map(fn => <button key={fn} type="button" className="formula-chip" onClick={() => appendCardFormula(`${fn}(<${available[0].id}>)`)}>{fn}(&lt;{available[0].id}&gt;)</button>)}
-        {available.slice(0, 5).map(field => <button key={field.id} type="button" className="formula-chip" onClick={() => appendCardFormula(`<${field.id}>`)}>&lt;{field.id}&gt; <small>{field.label}</small></button>)}
-      </div>}
+      <label className="check">
+        <input type="checkbox" checked={Boolean(widget.filter)} onChange={event => {
+          if (!event.target.checked) onChange({ ...widget, filter: undefined })
+          else {
+            const firstPublic = dataset ? activeFields(dataset).find(f => f.public) : undefined
+            if (firstPublic) onChange({ ...widget, filter: { field: firstPublic.id, op: 'gte', value: firstPublic.unit === 'percent' ? 100 : 1 }, formula: undefined })
+          }
+        }} />
+        <strong>Hitung baris yang memenuhi syarat (mis. SLS selesai 100%)</strong>
+      </label>
+      {widget.filter && dataset && (() => {
+        const allPublic = activeFields(dataset).filter(f => f.public)
+        const filterField = allPublic.find(f => f.id === widget.filter?.field)
+        const filterOps: { value: CardFilterOp; label: string }[] = isNumericUnit(filterField?.unit)
+          ? [{ value: 'gte', label: '≥ (lebih besar / sama dengan)' }, { value: 'gt', label: '> (lebih dari)' }, { value: 'eq', label: '= (sama dengan)' }, { value: 'lte', label: '≤ (kurang / sama dengan)' }, { value: 'lt', label: '< (kurang dari)' }, { value: 'neq', label: '≠ (tidak sama dengan)' }]
+          : [{ value: 'eq', label: '= (sama dengan teks)' }, { value: 'neq', label: '≠ (bukan teks)' }]
+        return <div className="form-stack mapping">
+          <div className="form-columns">
+            <label>Kolom syarat<Select value={widget.filter.field} options={allPublic.map(f => ({ value: f.id, label: f.label }))} onChange={value => {
+              const nextField = allPublic.find(f => f.id === value)
+              onChange({ ...widget, filter: { field: value, op: isNumericUnit(nextField?.unit) ? 'gte' : 'eq', value: nextField?.unit === 'percent' ? 100 : '' } })
+            }} /></label>
+            <label>Operator<Select value={widget.filter.op} options={filterOps} onChange={value => onChange({ ...widget, filter: { ...widget.filter!, op: value as CardFilterOp } })} /></label>
+          </div>
+          <label>Nilai syarat<input value={String(widget.filter.value)} maxLength={120} placeholder={filterField?.unit === 'percent' ? '100 (untuk 100%)' : 'Nilai angka atau teks'} onChange={event => {
+            const raw = event.target.value
+            const parsed = isNumericUnit(filterField?.unit) && /^-?\d+(?:[.,]\d+)?$/.test(raw.trim()) ? Number(raw.trim().replace(',', '.')) : raw
+            onChange({ ...widget, filter: { ...widget.filter!, value: parsed } })
+          }} /></label>
+          {filterField?.unit === 'percent' && <p className="muted-text">Untuk kolom persentase, isi <code>100</code> untuk syarat ≥ 100%.</p>}
+        </div>
+      })()}
+      {!widget.filter && <>
+        <label>Cara hitung kartu<Select value={widget.aggregation ?? 'auto'} options={cardAggOptions} onChange={value => onChange({ ...widget, aggregation: value === 'auto' ? undefined : value as CardAggregation })} /></label>
+        <label>Rumus khusus kartu (opsional)<input value={widget.formula ?? ''} maxLength={256} placeholder="contoh: sum(<kolom_1>), stdev(<kolom_2>), variance(<kolom_2>), <kolom_1>[0]" onChange={event => onChange({ ...widget, formula: event.target.value || undefined })} /></label>
+        <p className="muted-text">Mendukung <code>sum</code>, <code>mean</code>, <code>median</code>, <code>min</code>, <code>max</code>, <code>variance</code>, <code>stdev</code>, <code>count</code>, dan indeks baris <code>&lt;kolom&gt;[0]</code>.</p>
+        {available.length > 0 && <div className="formula-chips" aria-label="Sisipkan rumus kartu">
+          {['sum', 'mean', 'stdev', 'variance', 'min', 'max'].map(fn => <button key={fn} type="button" className="formula-chip" onClick={() => appendCardFormula(`${fn}(<${available[0].id}>)`)}>{fn}(&lt;{available[0].id}&gt;)</button>)}
+          {available.slice(0, 5).map(field => <button key={field.id} type="button" className="formula-chip" onClick={() => appendCardFormula(`<${field.id}>`)}>&lt;{field.id}&gt; <small>{field.label}</small></button>)}
+        </div>}
+      </>}
     </div>}
     {widget.type === 'bars' && widget.field && <div className="check-grid" aria-label="Seri tambahan">{available.filter(field => field.id !== widget.field && field.unit === available.find(item => item.id === widget.field)?.unit).map(field => <label className="check" key={field.id}><input type="checkbox" checked={widget.fields?.includes(field.id) ?? false} disabled={(widget.fields?.length ?? 0) >= 3 && !widget.fields?.includes(field.id)} onChange={event => onChange({ ...widget, fields: event.target.checked ? [...(widget.fields ?? []), field.id] : widget.fields?.filter(id => id !== field.id) })} /> {field.label}</label>)}</div>}
     {multiple && <div className="check-grid">{available.filter(field => widget.type !== 'donut' || field.unit === 'count').map(field => <label key={field.id} className="check"><input type="checkbox" checked={widget.fields?.includes(field.id) ?? false} onChange={event => {
