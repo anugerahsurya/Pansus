@@ -174,20 +174,20 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
   const [edit, setEdit] = useState<{ fields: Field[]; config: UploadMapping }>()
   const [add, setAdd] = useState('')
   const dataset = source.dataset
-  const { sheet, headerRow, stopRow, region, jsonPath, columns } = mapping ?? {}
+  const { sheet, headerRow, stopRow, region, identityColumns, jsonPath, columns } = mapping ?? {}
   useEffect(() => {
     setRaw(undefined); setInspectError('')
     if (!source.file) return
     let current = true
     const body = new FormData()
     body.append('file', source.file); body.append('slot', source.id)
-    body.append('mapping', JSON.stringify({ sheet, headerRow, stopRow, region, jsonPath, columns }))
+    body.append('mapping', JSON.stringify({ sheet, headerRow, stopRow, region, identityColumns, jsonPath, columns }))
     const timer = window.setTimeout(() => api<SourcePreview>(`/admin/dashboards/${detail.id}/source-preview`, 'POST', body).then(
       value => { if (current) setRaw(value) },
       failure => { if (current) setInspectError((failure as Error).message) },
     ), 180)
     return () => { current = false; window.clearTimeout(timer) }
-  }, [detail.id, source.id, source.file, sheet, headerRow, stopRow, region, jsonPath, columns])
+  }, [detail.id, source.id, source.file, sheet, headerRow, stopRow, region, identityColumns, jsonPath, columns])
   const applied = dataset && !source.file ? detail.preview?.data[dataset.id] : undefined
   const normalized = applied?.rows ?? sample
   const shownFields = dataset ? activeFields(dataset) : []
@@ -233,7 +233,7 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
       <h3 id={titleId}>{source.label}</h3><p>{source.file?.name || (applied ? 'Kondisi terakhir diterapkan' : dataset?.join ? sample ? 'Contoh hasil penggabungan' : 'Terapkan unggahan untuk melihat hasil' : 'Berkas belum dipilih')}{raw && ` · ${raw.count} baris`}{raw?.sheet && ` · ${raw.sheet}`}</p>
     </div>{editable && dataset && <button type="button" className="button" aria-expanded={!!edit} disabled={locked || linking} onClick={() => {
       setConfigError('')
-      setEdit(edit ? undefined : { fields: dataset.fields, config: { ...mapping, region: mapping?.region ?? raw?.identity, headerRow: mapping?.headerRow ?? raw?.headerRow, sheet: mapping?.sheet ?? raw?.sheet } })
+      setEdit(edit ? undefined : { fields: dataset.fields, config: { ...mapping, region: identityColumns ? undefined : region ?? raw?.identity, headerRow: mapping?.headerRow ?? raw?.headerRow, sheet: mapping?.sheet ?? raw?.sheet } })
     }}><SlidersHorizontal size={15} /> Edit kolom</button>}</div>
     {inspectError && <Alert>{inspectError}</Alert>}
     {source.file && !raw && !inspectError && <p role="status" className="source-message">Membaca tabel…</p>}
@@ -254,7 +254,8 @@ function SourceCard({ source, detail, mapping, editable, locked, linking, select
     {edit && <div className="source-column-editor form-stack">
       {configError && <Alert>{configError}</Alert>}
       <p className="muted-text">Lepaskan kolom dari komponen, rumus, atau penggabungan sebelum menonaktifkannya.</p>
-      {raw && <label>Kolom identitas<Select value={edit.config.region ?? ''} disabled={locked} options={[{ value: '', label: 'Deteksi otomatis' }, ...raw.columns.filter(column => column.selectable).map(column => ({ value: column.label, label: column.label }))]} onChange={value => setEdit({ ...edit, config: { ...edit.config, region: value || undefined } })} /></label>}
+      {edit.config.identityColumns ? <p className="muted-text">Kunci gabungan · {edit.config.identityColumns.join(' + ')}</p> :
+        raw && <label>Kolom identitas<Select value={edit.config.region ?? ''} disabled={locked} options={[{ value: '', label: 'Deteksi otomatis' }, ...raw.columns.filter(column => column.selectable).map(column => ({ value: column.label, label: column.label }))]} onChange={value => setEdit({ ...edit, config: { ...edit.config, region: value || undefined } })} /></label>}
       <div className="table-scroll source-scroll" tabIndex={0} role="region" aria-label={`Pengaturan kolom ${source.label}`}><table>
         <thead><tr><th scope="col">Pakai</th><th scope="col">Nama kolom</th><th scope="col">Judul di berkas</th><th scope="col">Tipe</th><th scope="col">Pembaca</th></tr></thead>
         <tbody>{edit.fields.map(field => {

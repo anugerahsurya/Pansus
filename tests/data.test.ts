@@ -1,16 +1,62 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as xlsx from 'xlsx'
-import { definitionSchema, type Dataset, type DatasetData } from '../packages/contracts/index'
+import { definitionSchema, templateIds, type Dataset, type DatasetData, type UploadMapping } from '../packages/contracts/index'
 import { formatDateTime } from '../packages/contracts/datetime'
 import { evaluate, compileFormulas, evaluateCardFormula, interpolateTemplate, parseFormula } from '../packages/metrics/formula'
 import { aggregate, delta, indicator, previousDay, sortRows, targetRatio, weightedTarget } from '../packages/metrics/index'
-import { ImportError, normalizeUpload, previewSource, profileAnalysisFile, readDataset } from '../packages/adapters/index'
+import { ImportError, inspectInitialFile, normalizeUpload, previewSource, profileAnalysisFile, readDataset } from '../packages/adapters/index'
 import { exampleFiles } from '../fixtures/synthetic/index'
 import { templateDefinition } from '../templates/index'
+import { labelBpsRow } from '../apps/api/src/location-reference'
+import { villageGroups } from '../packages/widgets/village-groups'
+
+test('koreksi nilai berlaku hanya untuk berkas yang ditinjau dan penyortiran mengikuti tipe kolom', () => {
+  const file = { name: 'observasi.csv', bytes: Buffer.from('kode sls,nilai,kategori\n13120100010001,2,B\n13120100010002,typo,A') }
+  const { profile } = inspectInitialFile(file)
+  const dataset: Dataset = {
+    id: 'sumber', label: 'Observasi', grain: 'sls',
+    fields: [{ id: 'nilai', label: 'nilai', unit: 'number', aliases: [], nullable: true, public: true },
+      { id: 'kategori', label: 'kategori', unit: 'category', aliases: [], nullable: true, public: true }],
+  }
+  const repair = { fileHash: profile.fileHash, cells: [{ location: 'observasi.csv, baris 3', column: 'nilai', value: '12' }] }
+  const mapping = { region: 'kode sls', repair }
+  const { rows } = readDataset(file, dataset, mapping, false)
+  assert.equal(profile.grain, 'sls')
+  assert.deepEqual(sortRows(rows, 'nilai', false).map(row => row.values.nilai), [2, 12])
+  assert.deepEqual(sortRows(rows, 'kategori', false).map(row => row.values.kategori), ['A', 'B'])
+  assert.throws(() => readDataset({ ...file, bytes: Buffer.from('kode sls,nilai,kategori\n13120100010001,2,B\n13120100010002,typo-baru,A') }, dataset, mapping, false),
+    (error: unknown) => error instanceof ImportError && error.notice.code === 'INVALID_NUMBER')
+})
 
 const encode = (name: string, content: string) => ({ name, bytes: new TextEncoder().encode(content) })
 const row = (code: string, values: DatasetData['rows'][number]['values']) => ({ code, name: code, values })
+
+test('kunci gabungan menerima kolom berulang dan menjaga identitas saat urutan berubah', () => {
+  const header = 'wilayah,status,volume'
+  const lines = ['001,Berjalan,10', '001,Selesai,10', '002,Berjalan,10', '002,Selesai,10']
+  const file = (rows: string[]) => encode('wilayah-status.csv', [header, ...rows].join('\n'))
+  const dataset: Dataset = { id: 'sumber', label: 'Kondisi', grain: 'record', fields: [
+    { id: 'wilayah', label: 'wilayah', unit: 'category', aliases: [], nullable: false, public: true },
+    { id: 'status', label: 'status', unit: 'category', aliases: [], nullable: false, public: true },
+  ] }
+  const mapping: UploadMapping = { identityColumns: ['wilayah', 'status'] }
+  assert.deepEqual(inspectInitialFile(file(lines)).profile.identityPairs, [[0, 1]])
+  const { rows } = readDataset(file(lines), dataset, mapping, false)
+  assert.equal(new Set(rows.map(row => row.code)).size, 4)
+  assert.deepEqual(rows.map(row => Object.values(row.values)), [['001', 'Berjalan'], ['001', 'Selesai'], ['002', 'Berjalan'], ['002', 'Selesai']])
+  assert.deepEqual(readDataset(file(lines.toReversed()), dataset, { identityColumns: ['status', 'wilayah'] }, false).rows.map(row => row.code),
+    rows.toReversed().map(row => row.code))
+  const duplicated = [...lines, '001,berjalan,12']
+  assert.deepEqual(inspectInitialFile(file(duplicated)).profile.identityPairs, [])
+  assert.throws(() => readDataset(file(duplicated), dataset, mapping, false),
+    (error: unknown) => error instanceof ImportError && error.notice.code === 'DUPLICATE_COMPOSITE_KEY' && error.notice.location === 'wilayah-status.csv, baris 6')
+  assert.throws(() => readDataset(file([...lines, '002,,12']), dataset, mapping, false),
+    (error: unknown) => error instanceof ImportError && error.notice.code === 'INCOMPLETE_COMPOSITE_KEY')
+  assert.throws(() => readDataset(file(lines), { ...dataset, grain: 'district' }, mapping, false),
+    (error: unknown) => error instanceof ImportError && error.notice.code === 'INVALID_COMPOSITE_KEY')
+})
+
 test('tanggal dan jam Excel serta CSV terdeteksi dan tersimpan hingga detik', () => {
   const dataset: Dataset = {
     id: 'wilayah', label: 'Wilayah', grain: 'district',
@@ -53,10 +99,51 @@ test('tanggal dan jam Excel serta CSV terdeteksi dan tersimpan hingga detik', ()
 const sampleDataset: Dataset = { id: 'sample', label: 'Contoh', grain: 'district', fields: ['a', 'b', 'c', 'd'].map(id => ({ id, label: id.toUpperCase(), aliases: [], public: true, unit: 'count', nullable: true, formula: id === 'd' ? 'A * B + C' : undefined })) }
 
 test('kontrak seluruh template dan referensi widget', () => {
-  for (const name of ['custom', 'pes', 'susenas'] as const) assert.ok(definitionSchema.safeParse(templateDefinition(name)).success)
+  for (const name of templateIds) assert.ok(definitionSchema.safeParse(templateDefinition(name)).success)
   const definition = templateDefinition('pes')
   definition.datasets[0].fields.find(field => field.id === 'selesai')!.public = false
   assert.equal(definitionSchema.safeParse(definition).success, false)
+})
+
+test('ekspor assignment menyimpan kode Sub-SLS utuh dan menandai selisih per baris', () => {
+  const { datasets } = templateDefinition('assignment')
+  const fields = datasets[0].fields.filter(field => !field.formula)
+  const headers = ['KODE_SUB_SLS', ...fields.map(field => field.id.toUpperCase())]
+  const makeRow = (code: string, variance: number) => {
+    const values: Record<string, number> = {
+      no: 1, total_semua_assignment: 10, total_prelist: 6, prelist_open_draft: 2, prelist_submit: 4,
+      prelist_keluarga_dtsen: 6, total_assignment_baru: 4, baru_submit: 4, baru_nonbku: 4, selisih_validasi: variance,
+    }
+    return [code, ...fields.map(field => values[field.id] ?? 0)].join(',')
+  }
+  const codes = ['1312001001000001', '1312001001000002', '1312001001000003']
+  const lines = codes.map((code, index) => makeRow(code, [0, -1, 1][index]))
+  const file = encode('assignment.csv', [headers.join(','), ...lines].join('\n'))
+  const { data, warnings } = normalizeUpload('assignment', datasets, { assignment: file })
+  assert.deepEqual(data.assignment.rows.map(row => row.code), codes)
+  assert.deepEqual(data.assignment.rows.map(row => row.values.perlu_diperiksa), [0, 1, 1])
+  assert.equal(aggregate(data.assignment, 'total_submit').value, 24)
+  assert.equal(indicator(data.assignment, datasets[0], 'total_submit', 'total_semua_assignment').value, .8)
+  assert.equal(warnings[0]?.code, 'ASSIGNMENT_RECONCILIATION')
+  const duplicate = encode('duplicate.csv', [headers.join(','), lines[0], lines[0]].join('\n'))
+  assert.throws(() => readDataset(duplicate, datasets[0], {}, false), (error: unknown) => error instanceof ImportError && error.notice.code === 'DUPLICATE_REGION')
+})
+
+test('nama SLS dan kelompok desa memakai prefiks BPS serta mempertahankan identitas Sub-SLS', () => {
+  const { datasets, widgets } = templateDefinition('assignment')
+  const widget = widgets.find(item => item.id === 'ringkasan')!
+  const ids = ['1312010001000402', '1312010001000805', '1312020003000101', '1312000999000100']
+  const rows = ids.map((code, index) => labelBpsRow(row(code, { total_semua_assignment: index + 1 }), true))
+  const result = villageGroups(rows, widget, datasets[0], '')
+  assert.equal(result.parents.length, 3)
+  assert.equal(result.parents[0].name, 'Aia Bangih')
+  assert.equal(result.parents[0].values.total_semua_assignment, 3)
+  assert.equal(result.parents[2].name, 'Desa/kelurahan 1312000999')
+  assert.deepEqual(result.children.get('1312010001')?.map(child => child.code), ids.slice(0, 2))
+  assert.equal(rows[0].name, 'JORONG PASAR BARU BARAT')
+  assert.equal(rows[2].name, 'JORONG SUKOREJO')
+  assert.equal(villageGroups(rows, widget, datasets[0], 'aia bangih').children.get('1312010001')?.length, 2)
+  assert.equal(villageGroups(rows, widget, datasets[0], 'kampung padang utara').parents[0].values.total_semua_assignment, 2)
 })
 
 test('kontrol PES dan definisi PPL, PML, final, gap', () => {

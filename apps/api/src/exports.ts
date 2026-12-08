@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
 import { zipSync } from 'fflate'
-import type { Report } from '../../../packages/contracts/index'
+import type { ExportFormat, Report } from '../../../packages/contracts/index'
 import { fail, hash, token, type Dashboard } from './model'
 import type { Credentials, Monitoring } from './monitoring'
 import { JobQueue } from './queues'
@@ -9,7 +9,7 @@ import { JobQueue } from './queues'
 export type Sort = Record<string, { field: string; reverse: boolean }>
 type Job = {
   id: string; dashboardId: string; accessRevision: number; scope: string; status: 'queued' | 'processing' | 'ready' | 'failed';
-  report?: Report; sort?: Sort; created: number; lease?: number; ticket?: string; error?: string; extension?: 'png' | 'zip'; pages?: number; claim?: string; storedClaim?: string;
+  report?: Report; sort?: Sort; format?: ExportFormat; summary?: boolean; created: number; lease?: number; ticket?: string; error?: string; extension?: ExportFormat | 'zip'; pages?: number; claim?: string; storedClaim?: string;
 }
 const lifetime = 60 * 60 * 1000
 const keyFor = (job: Job, extension: string) => `exports/${job.id}-${job.claim ?? job.storedClaim}.${extension}`
@@ -23,18 +23,18 @@ export class Exports {
     if (dashboard.visibility === 'public') return 'public'
     return hash(`${credentials.session ?? ''}|${credentials.shared ?? ''}`)
   }
-  async create(credentials: Credentials, dashboardId: string, releaseId: string, sort?: Sort, includeDetail = false) {
+  async create(credentials: Credentials, dashboardId: string, releaseId: string, sort?: Sort, includeDetail = false, format: ExportFormat = 'png', summary = false) {
     const report = await this.app.reader(credentials, dashboardId, releaseId, true)
-    if (!includeDetail) for (const dataset of Object.values(report.data)) delete dataset.detail
+    if (!includeDetail || summary) for (const dataset of Object.values(report.data)) delete dataset.detail
     const created = await this.app.store.write(db => {
       const dashboard = db.get<Dashboard>('dashboard:' + dashboardId)
       if (!dashboard || !this.app.authorize(db, credentials, dashboard)) fail(404, 'NOT_FOUND', 'Dashboard tidak ditemukan.')
       const scope = this.scope(credentials, dashboard)
       const candidates = db.list<Job>('export:').filter(job => job.dashboardId === dashboardId && job.created > Date.now() - lifetime && job.accessRevision === dashboard.accessRevision)
       if (candidates.filter(job => job.status === 'queued' || job.status === 'processing').length >= 5) fail(429, 'EXPORT_LIMIT', 'Terlalu banyak laporan sedang dibuat. Coba kembali sebentar lagi.')
-      const job: Job = { id: randomUUID(), report, sort, status: 'queued', scope, dashboardId, accessRevision: dashboard.accessRevision, created: Date.now() }
+      const job: Job = { id: randomUUID(), report, sort, format, summary: format === 'png' && summary, status: 'queued', scope, dashboardId, accessRevision: dashboard.accessRevision, created: Date.now() }
       db.put('export:' + job.id, job)
-      return { id: job.id, status: job.status }
+      return { id: job.id, status: job.status, format }
     })
     this.queue.send(created.id)
     return created
@@ -53,7 +53,7 @@ export class Exports {
       await this.run(id)
       ;({ job } = await this.authorised(credentials, id))
     }
-    return { id, status: job.status, error: job.error, pages: job.pages }
+    return { id, status: job.status, error: job.error, pages: job.pages, format: job.format ?? 'png' }
   }
   async download(credentials: Credentials, id: string) {
     const { job, dashboard } = await this.authorised(credentials, id)
@@ -69,7 +69,7 @@ export class Exports {
       const job = db.list<Job>('export:').find(job => job.ticket === requested && (job.lease ?? 0) > Date.now())
       const dashboard = job && db.get<Dashboard>('dashboard:' + job.dashboardId)
       if (!job?.report || job.status !== 'processing' || dashboard?.accessRevision !== job.accessRevision) fail(404, 'NOT_FOUND', 'Tiket laporan tidak tersedia.')
-      return { report: job.report, sort: job.sort }
+      return { report: job.report, sort: job.sort, summary: job.summary }
     })
   }
   start() {
@@ -97,12 +97,12 @@ export class Exports {
     })
     if (!job) return
     try {
-      const result = await this.render(key, job.report!)
+      const result = await this.render(key, job.report!, job.format ?? 'png', job.summary)
       const objectKey = keyFor(job, result.extension)
       await this.app.objects.put(objectKey, result.bytes)
       if (!await this.finish(job, { status: 'ready', extension: result.extension, pages: result.pages })) await this.app.objects.remove(objectKey)
     } catch {
-      await this.finish(job, { status: 'failed', error: 'Laporan PNG gagal dibuat. Coba lagi dalam beberapa saat.' })
+      await this.finish(job, { status: 'failed', error: `Laporan ${(job.format ?? 'png').toUpperCase()} gagal dibuat. Coba lagi dalam beberapa saat.` })
     }
   }
   private async finish(job: Job, result: Partial<Job>) {
@@ -115,7 +115,7 @@ export class Exports {
       return outcome.status === 'ready'
     })
   }
-  private async render(key: string, report: Report) {
+  private async render(key: string, report: Report, format: ExportFormat, summary = false): Promise<{ extension: ExportFormat | 'zip'; bytes: Uint8Array; pages?: number }> {
     const channel = process.env.CHROMIUM_CHANNEL || (process.platform === 'win32' ? 'chrome' : undefined)
     const serverlessChrome = this.app.onDemandJobs && !process.env.CHROMIUM_PATH ? (await import('@sparticuz/chromium')).default : undefined
     const browser = await chromium.launch(serverlessChrome
@@ -130,11 +130,24 @@ export class Exports {
       const content = page.locator('[data-report-ready]')
       await content.waitFor({ timeout: 15_000 })
       await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(image => image.decode().catch(() => {}))) })
+      if (summary) {
+        await content.getByRole('heading', { name: 'Ringkasan progres', exact: true }).waitFor()
+        return { extension: 'png', bytes: await content.screenshot({ animations: 'disabled', timeout: 25_000 }), pages: 1 }
+      }
       for (const widget of report.definition.widgets.filter(widget => widget.type === 'table')) {
         const dataset = report.data[widget.dataset ?? '']
         const rows = [...(dataset?.rows ?? []), ...(dataset?.detail ?? [])]
         const rendered = content.locator(`[data-widget-id="${widget.id}"] tbody tr`)
         if (await rendered.count() !== rows.length || rows.length && !await rendered.filter({ hasText: rows.at(-1)!.code }).count()) throw new Error('Report table incomplete')
+      }
+      if (format === 'pdf') {
+        const bytes = await page.pdf({
+          format: 'A4', landscape: true, printBackground: true, displayHeaderFooter: true,
+          margin: { top: '10mm', right: '10mm', bottom: '14mm', left: '10mm' },
+          headerTemplate: '<span></span>',
+          footerTemplate: '<div style="width:100%;padding:0 10mm;text-align:right;font:9px Arial;color:#475569">Halaman <span class="pageNumber"></span> dari <span class="totalPages"></span></div>',
+        })
+        return { extension: 'pdf', bytes }
       }
       const box = await content.boundingBox()
       if (!box) throw new Error('Report has no bounds')

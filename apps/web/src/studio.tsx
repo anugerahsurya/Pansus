@@ -1,11 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Check, CheckCircle2, ClipboardCheck, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Settings, Users } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Search, Settings, Settings2, Trash2 } from 'lucide-react'
+import { initialPreviewRows } from '../../../packages/contracts/csv-analysis'
 import type { ReleaseSummary, Visibility } from '../../../packages/contracts/index'
 import { api, conditionDate, type DashboardDetail, type DashboardItem } from './api'
-import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
+import { Alert, Breadcrumb, canOpenStudio, Loading, useAuth, useData } from './common'
 import { Editor } from './editor'
 import { UploadPanel } from './imports'
+import type { InitialSetupPreview } from './initial-setup'
 import { DraftPreview } from './preview'
 import { Select } from './select'
 
@@ -19,68 +21,153 @@ export default function Studio() {
     catch (error) { setError((error as Error).message) }
   }
   if (user === undefined) return <Loading />
-  if (!user || (!user.permissions.dashboards && user.role !== 'operator')) return <>
-    <Breadcrumb parts={['Studio pengelola']} /><div className="panel state-panel"><span className="metric-icon"><Lock size={22} /></span><h1>Studio pengelola</h1><p>Masuk dengan akun admin atau operator data untuk mengelola kegiatan.</p><Link className="button primary" to={`/masuk?lanjut=${encodeURIComponent(id ? `/studio/${id}` : '/studio')}`}>Masuk ke studio <ArrowRight size={16} /></Link></div>
+  if (!user || !canOpenStudio(user)) return <>
+    <Breadcrumb parts={['Studio pengelola']} /><div className="panel state-panel"><span className="metric-icon"><Lock size={22} /></span><h1>Studio pengelola</h1><p>Akun ini belum memiliki izin mengelola dashboard.</p><Link className="button primary" to="/katalog">Kembali ke katalog <ArrowRight size={16} /></Link></div>
   </>
   return <>{error && <Alert>{error}</Alert>}{id ? <Workspace id={id} key={id} /> : <DashboardList admin={user.permissions.dashboards} logout={logout} />}</>
 }
 
 function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }) {
   const { data, error, loading, reload } = useData<DashboardItem[]>('/admin/dashboards')
+  const [query, setQuery] = useState('')
+  const [showTrash, setShowTrash] = useState(false)
+  const [selected, setSelected] = useState<DashboardItem>()
+  const [working, setWorking] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [success, setSuccess] = useState('')
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (selected) dialog.current?.showModal() }, [selected])
+
+  const term = query.trim().toLowerCase().replace(/^\//, '')
+  const dashboards = (data ?? []).filter(item => Boolean(item.trashedAt) === showTrash)
+  const shown = dashboards.filter(item => [item.title, item.id, item.slug].some(value => value.toLowerCase().includes(term)))
+  const trashCount = (data ?? []).filter(item => item.trashedAt).length
+  async function move(item: DashboardItem, trashed: boolean) {
+    setWorking(true); setActionError(''); setSuccess('')
+    try {
+      await api(`/admin/dashboards/${item.id}/trash`, 'PATCH', { trashed, expectedRevision: item.draftRevision })
+      dialog.current?.close()
+      setSuccess(trashed ? 'Dashboard dipindahkan ke Sampah.' : 'Dashboard dipulihkan.')
+      reload()
+    } catch (failure) {
+      setActionError((failure as Error).message)
+      reload()
+    } finally { setWorking(false) }
+  }
+
   return <>
     <Breadcrumb parts={['Studio pengelola']} />
-    <div className="page-heading"><div><h1>Studio pengelola</h1><p>Kelola draf, sumber data, dan akses laporan satker.</p></div><div className="actions"><button className="button subtle" onClick={logout}><LogOut size={16} /> Keluar</button>{admin && <Link to="/template" className="button primary"><Plus size={17} /> Buat dashboard</Link>}</div></div>
+    <div className="page-heading studio-page-heading"><div><h1>Studio pengelola</h1><p>Kelola draf, sumber data, dan akses laporan satker.</p></div><div className="studio-actions"><button className="button subtle" onClick={logout}><LogOut size={16} /> Keluar</button>{admin && <Link to="/template" className="button primary"><Plus size={17} /> Buat dashboard</Link>}</div></div>
     {loading && !data && <Loading />}{error && <Alert>{error} <button className="text-button" onClick={reload}>Coba lagi</button></Alert>}
-    {!loading && !error && !data?.length && <div className="panel state-panel"><span className="metric-icon"><ClipboardCheck size={21} /></span><h2>Belum ada dashboard</h2><p>{admin ? 'Salin template PES atau Susenas–Seruti untuk memulai.' : 'Dashboard muncul setelah admin memberi penugasan.'}</p>{admin && <Link to="/template" className="button primary">Pilih template <ArrowRight size={16} /></Link>}</div>}
-    {!!data?.length && <div className="panel studio-list">{data.map(item => <Link className="studio-list-item" to={`/studio/${item.id}`} key={item.id}><span className="metric-icon"><ClipboardCheck size={20} /></span><span className="studio-list-name"><b>{item.title}</b><small>{item.activityStatus === 'closed' ? 'Selesai' : 'Berjalan'} · {item.archivedAt ? 'Diarsipkan' : item.activeRelease ? accessLabels[item.visibility] : 'Draf'}</small></span><ArrowRight size={18} /></Link>)}</div>}
+    {success && <Alert tone="success">{success}</Alert>}{actionError && !selected && <Alert>{actionError}</Alert>}
+    {data && <>
+      <div className="studio-toolbar">
+        {!!data.length && <label className="search"><Search size={18} aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari nama dashboard atau ID…" aria-label="Cari dashboard" /></label>}
+        {admin && <div className="studio-actions" role="group" aria-label="Daftar dashboard"><button type="button" className="button" aria-pressed={!showTrash} onClick={() => setShowTrash(false)}>Dashboard</button><button type="button" className="button" aria-pressed={showTrash} onClick={() => setShowTrash(true)}><Trash2 size={16} aria-hidden="true" /> Sampah{trashCount ? ` (${trashCount})` : ''}</button></div>}
+      </div>
+      {!shown.length && <div className="panel state-panel"><h2>{term && dashboards.length ? 'Dashboard tidak ditemukan' : showTrash ? 'Sampah kosong' : 'Belum ada dashboard'}</h2></div>}
+      {!!shown.length && <div className="panel table-scroll studio-directory" role="region" aria-label="Daftar dashboard" tabIndex={0}>
+        <table>
+          <thead><tr><th scope="col">Dashboard</th><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
+          <tbody>{shown.map(item => <tr key={item.id}>
+            <th scope="row"><div className="studio-list-name"><b>{item.title}</b><small><code>ID {item.id}</code></small>{item.activeRelease && <small>/{item.slug}</small>}</div></th>
+            <td><span className="pill">{item.archivedAt ? 'Diarsipkan' : item.activeRelease ? 'Terbit' : 'Draf'}</span>
+              {item.activityStatus === 'closed' && <small className="directory-meta">Kegiatan selesai</small>}
+              {item.activeRelease && <small className="directory-meta">{accessLabels[item.visibility]}</small>}</td>
+            <td><div className="actions directory-actions">
+              {showTrash ? <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void move(item, false)}>Pulihkan</button> :
+                <><Link className="button primary" to={`/studio/${item.id}`} aria-label={`Buka ${item.title}, ID ${item.id}`}>Buka</Link>
+                  {admin && <details className="directory-menu" onKeyDown={event => {
+                    if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() }
+                  }}><summary className="button subtle" aria-label={`Opsi ${item.title}, ID ${item.id}`}>Opsi</summary>
+                    <button type="button" className="button danger-text" aria-label={`Hapus ${item.title}, ID ${item.id}`} disabled={loading} onClick={event => {
+                      const menu = event.currentTarget.closest('details')
+                      if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
+                      setActionError(''); setSelected(item)
+                    }}><Trash2 size={16} aria-hidden="true" /> Pindah ke Sampah</button>
+                  </details>}</>}
+            </div></td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+    </>}
+    <dialog ref={dialog} className="csv-progress-dialog" aria-labelledby="trash-dashboard-title" onCancel={event => { if (working) event.preventDefault() }} onClose={() => { setSelected(undefined); setActionError('') }}>
+      {selected && <div className="form-stack">
+        <h2 id="trash-dashboard-title">Hapus dashboard?</h2>
+        <p><strong>{selected.title}</strong><br /><code>ID {selected.id}</code></p>
+        <p>Dashboard dipindahkan ke Sampah dan tautan pembacanya berhenti berlaku. Anda bisa memulihkannya dari Studio.</p>
+        {actionError && <Alert>{actionError}</Alert>}
+        <div className="actions"><button type="button" className="button" disabled={working} onClick={() => dialog.current?.close()}>Batal</button><button type="button" className="button danger-text" disabled={working || loading} onClick={() => void move(data?.find(item => item.id === selected.id) ?? selected, true)}>{working ? 'Memindahkan…' : 'Pindahkan ke Sampah'}</button></div>
+      </div>}
+    </dialog>
   </>
 }
 
-const accessLabels: Record<Visibility, string> = { public: 'Publik', link: 'Siapa pun yang punya tautan', invite: 'Hanya orang yang diundang' }
-function WorkflowTree({ detail, tab, onSelect }: { detail: DashboardDetail; tab: string; onSelect: (tab: string) => void }) {
-  const hasRealData = Boolean(detail.preview && !detail.preview.demo)
-  const hasDesign = detail.draft.widgets.length > 0 && (detail.draftRevision > 1 || detail.draft.title !== 'Dashboard baru')
-  const isPublished = Boolean(detail.activeRelease && !detail.archivedAt)
-  const steps = detail.canManage ? [
-    { id: 'data', label: '1. Unggah & periksa data', done: hasRealData, meta: hasRealData ? `Data masuk · ${conditionDate(detail.preview!.condition.date)}` : 'Belum ada data kegiatan' },
-    { id: 'editor', label: '2. Susun & poles tampilan', done: hasDesign, meta: `${detail.draft.widgets.length} komponen` },
-    { id: 'preview', label: '3. Pratinjau hasil', done: hasRealData && detail.draft.widgets.length > 0, meta: hasRealData ? 'Siap ditinjau' : 'Menunggu data' },
-    { id: 'access', label: '4. Terbitkan & bagikan', done: isPublished, meta: isPublished ? `Terbit · /${detail.slug}` : 'Belum diterbitkan' },
-  ] : [
-    { id: 'data', label: '1. Unggah & periksa data', done: hasRealData, meta: hasRealData ? `Data masuk · ${conditionDate(detail.preview!.condition.date)}` : 'Belum ada data kegiatan' },
-    { id: 'preview', label: '2. Pratinjau hasil', done: hasRealData, meta: hasRealData ? 'Siap ditinjau' : 'Menunggu data' },
-  ]
-  return <ol className="workflow-tree" aria-label="Progres tahapan penerbitan">
-    {steps.map((step, index) => {
-      const current = tab === step.id
-      return <li key={step.id} className="workflow-step" data-done={step.done || undefined} data-current={current || undefined}>
-        <button type="button" className="workflow-node" onClick={() => onSelect(step.id)} aria-current={current ? 'step' : undefined}>
-          <span className="workflow-dot" aria-hidden="true">{step.done ? <Check size={13} /> : index + 1}</span>
-          <span className="workflow-copy"><b>{step.label}</b><small>{step.meta}</small></span>
-        </button>
-      </li>
-    })}
-  </ol>
-}
-
+const accessLabels: Record<Visibility, string> = { public: 'Publik di katalog', direct: 'Tautan langsung tanpa login', link: 'Tautan berbagi berkode', invite: 'Hanya orang yang diundang' }
 function Workspace({ id }: { id: string }) {
   const [query, setQuery] = useSearchParams()
   const [editorPending, setEditorPending] = useState(false)
+  const [initialPreview, setInitialPreview] = useState<InitialSetupPreview>()
+  const initialPreviewTitle = useRef<HTMLHeadingElement>(null)
+  const currentTab = useRef<string>(undefined)
   const { data, error, loading, reload } = useData<DashboardDetail>(`/admin/dashboards/${id}`)
-  const tab = query.get('tab') ?? (data?.canManage ? 'editor' : 'data')
-  const tabs = data?.canManage ? [ ['editor', 'Editor', Settings], ['data', 'Perbarui data', FileUp], ['preview', 'Pratinjau', Eye], ['access', 'Terbitkan & akses', Globe] ] as const : [['data', 'Perbarui data', FileUp], ['preview', 'Pratinjau', Eye]] as const
+  const initialData = !data?.activeRelease && (!data?.preview || data.preview.demo)
+  const dataLabel = initialData ? 'Unggah data awal' : 'Perbarui data'
+  const tabs = ([
+    ['data', dataLabel, FileUp], ['editor', 'Desain', Settings], ['preview', 'Pratinjau', Eye], ['access', 'Terbitkan & akses', Globe],
+  ] as const).filter(([route]) => route === 'preview' || (route === 'data' ? data?.canUpload : data?.canManage))
+  const canSetSources = data?.canManage && data.canUpload
+  const requestedTab = query.get('tab')
+  const tab = requestedTab === 'sources' && canSetSources ? 'sources'
+    : tabs.find(([route]) => route === requestedTab)?.[0] ?? (data?.canManage ? 'editor' : tabs[0][0])
+  const proposed = tab === 'preview' && query.get('initial') === '1' && initialData && data?.canManage &&
+    initialPreview?.expectedRevision === data.draftRevision ? initialPreview : undefined
+  useLayoutEffect(() => {
+    currentTab.current = tab
+    return () => { currentTab.current = undefined }
+  }, [tab])
+  useEffect(() => { if (proposed) initialPreviewTitle.current?.focus() }, [proposed])
+
+  function openInitialPreview(preview: InitialSetupPreview) {
+    if (currentTab.current !== 'data') return
+    setInitialPreview(preview)
+    setQuery({ tab: 'preview', initial: '1' })
+  }
   return <>
     <Breadcrumb parts={[{ label: 'Studio pengelola', to: '/studio' }, data?.draft.title ?? 'Dashboard']} />
     {loading && !data && <Loading />}{error && <Alert>{error} <button className="text-button" onClick={reload}>Coba lagi</button></Alert>}
     {data && <>
-      <div className="page-heading"><div><h1>{data.draft.title}</h1><p>{data.draft.period} · {data.archivedAt ? 'Diarsipkan' : data.activeRelease ? 'Terbit' : 'Draf'}{data.activityStatus === 'closed' && ' · Kegiatan selesai'}</p></div>
-        {data.activeRelease && !data.archivedAt && <Link className="button" to={`/${data.slug}`}><ExternalLink size={16} /> Buka tautan pembaca</Link>}</div>
-      <WorkflowTree detail={data} tab={tab} onSelect={route => setQuery({ tab: route })} />
-      <nav className="workspace-tabs" aria-label="Langkah pengelolaan">{tabs.map(([route, label, Icon]) => <button key={route} type="button" aria-current={tab === route ? 'page' : undefined} className={tab === route ? 'selected' : ''} onClick={() => setQuery({ tab: route })}><Icon size={17} />{label}</button>)}</nav>
+      <div className="page-heading workspace-heading"><div><h1>{data.draft.title}</h1>
+        <div className="workspace-meta"><span>{data.draft.period} · {data.archivedAt ? 'Diarsipkan' : data.activeRelease ? 'Terbit' : 'Draf'}{data.activityStatus === 'closed' && ' · Kegiatan selesai'}</span>
+          <details className="workspace-id"><summary>ID dashboard</summary><code>{data.id}</code></details></div></div>
+        <div className="actions">
+          {data.activeRelease && !data.archivedAt && data.visibility !== 'link' && <Link className="button" to={`/${data.slug}`}><ExternalLink size={16} /> Buka tautan pembaca</Link>}
+        </div></div>
+      <nav className="workspace-tabs workspace-actions" aria-label="Langkah pengelolaan">
+        {tabs.map(([route, label, Icon]) => <button key={route} type="button" aria-current={tab === route ? 'page' : undefined}
+          className={tab === route ? 'button primary' : 'button subtle'} onClick={() => setQuery(route === 'editor' && tab === 'data' && !initialData ? { tab: route, section: 'widgets' } : { tab: route })}>
+          <Icon size={16} aria-hidden="true" />{label}
+        </button>)}
+        {canSetSources && <button type="button" className={`button source-settings-tab ${tab === 'sources' ? 'primary' : 'subtle'}`}
+          aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => setQuery({ tab: 'sources' })}><Settings2 size={16} aria-hidden="true" /> Atur sumber</button>}
+      </nav>
       <div hidden={tab !== 'editor'}>{data.canManage && <Editor detail={data} onUpdate={reload} onPendingChange={setEditorPending} active={tab === 'editor'} />}</div>
-      <div hidden={tab !== 'data'}><UploadPanel detail={data} onUpdate={reload} draftPending={editorPending || loading} /></div>
-      {tab === 'access' && data.canManage && <Access detail={data} reload={reload} />}
-      {tab === 'preview' && <DraftPreview detail={data} />}
+      {data.canUpload && <div hidden={tab !== 'data' && tab !== 'sources'}>
+        <UploadPanel setup={tab === 'sources'} dataLabel={dataLabel} detail={data} onUpdate={reload} draftPending={editorPending || loading} onInitialPreview={openInitialPreview} />
+      </div>}
+      {tab === 'access' && data.canManage && <Access detail={data} initialData={initialData} pending={editorPending || loading} reload={reload} />}
+      {tab === 'preview' && (proposed ? <>
+        <section className="panel studio-panel initial-preview-intro" aria-labelledby="initial-preview-title">
+          <div className="panel-heading"><div>
+            <h2 ref={initialPreviewTitle} id="initial-preview-title" tabIndex={-1}>Pratinjau usulan dashboard</h2>
+            <p>Contoh hingga {initialPreviewRows} baris per berkas. Struktur dan data belum disimpan.</p>
+          </div></div>
+          {proposed.warning && <Alert tone="info">{proposed.warning}</Alert>}
+          {proposed.needsIdentity && <Alert tone="info">Ada berkas yang masih perlu kunci utama. Tinjau struktur untuk memilih satu kolom atau gabungan dua kolom yang tersedia.</Alert>}
+          <Link className="button" to="?tab=data"><ArrowLeft size={16} aria-hidden="true" /> Tinjau struktur dan lanjutkan unggah</Link>
+        </section>
+        <DraftPreview detail={data} draft={proposed.definition} sample={proposed.data} />
+      </> : <DraftPreview detail={data} />)}
     </>}
   </>
 }
@@ -89,7 +176,7 @@ function normalizeSlug(input: string) {
   return input.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-/, '').slice(0, 60)
 }
 
-function Access({ detail, reload }: { detail: DashboardDetail; reload: () => void }) {
+function Access({ detail, reload, pending, initialData }: { detail: DashboardDetail; reload: () => void; pending: boolean; initialData: boolean }) {
   const path = `/admin/dashboards/${detail.id}`
   const [visibility, setVisibility] = useState(detail.visibility)
   const [slug, setSlug] = useState(detail.slug)
@@ -107,7 +194,6 @@ function Access({ detail, reload }: { detail: DashboardDetail; reload: () => voi
   const [release, setRelease] = useState('')
   const [closeForm, setCloseForm] = useState(false)
   const [closingReason, setClosingReason] = useState('')
-  const [archiveForm, setArchiveForm] = useState(false)
   const closed = detail.activityStatus === 'closed'
   const hasLinkGrant = detail.grants.some(grant => grant.mode === 'link')
   async function action<T>(callback: () => Promise<T>, message: string, after?: (value: T) => void) {
@@ -127,49 +213,68 @@ function Access({ detail, reload }: { detail: DashboardDetail; reload: () => voi
     await action(() => api(`${path}/grants`, 'POST', { email }), 'Undangan tersimpan.')
   }
   const readerLink = `${location.origin}/${detail.slug}`
+  const shareAddress = detail.visibility === 'link' ? secret : readerLink
+  const catalogAccess = { public: 'Semua pengguna yang masuk', direct: 'Pengelola dashboard', link: 'Pengelola dan akun dengan sesi tautan aktif', invite: 'Pengelola dan akun yang diundang' }
+  const readerAccess = { public: 'Siapa pun dapat membuka tanpa masuk.', direct: 'Siapa pun yang mengetahui alamat pendek dapat membuka tanpa masuk.', link: 'Pembaca memperoleh akses tanpa masuk melalui tautan berkode.', invite: 'Pembaca masuk menggunakan email yang diundang.' }
+
   return <>
     {error && <Alert>{error}</Alert>}{success && <Alert tone="success">{success}</Alert>}
-    <div className="studio-grid">
+    <div className="studio-grid publication-layout">
       <section className="panel studio-panel"><div className="panel-heading"><span className="metric-icon"><Globe size={20} /></span><div><h2>Terbitkan dashboard</h2><p>Pilih alamat tautan ringkas dan siapa yang dapat membuka laporan.</p></div></div>
         <div className="form-stack">
-        <label>Alamat tautan (endpoint)<div className="slug-input-group"><span className="slug-prefix">{location.host}/</span><input value={slug} maxLength={60} placeholder="matching-sbr" onChange={event => setSlug(normalizeSlug(event.target.value))} /></div></label>
-        <p className="muted-text">Tautan ringkas: <code>{location.origin}/{cleanSlug || detail.slug}</code>. Gunakan huruf kecil, angka, dan tanda hubung (-).</p>
+        <label>Alamat tautan<div className="slug-input-group"><span className="slug-prefix">{location.host}/</span><input value={slug} maxLength={60} placeholder="matching-sbr" onChange={event => setSlug(normalizeSlug(event.target.value))} /></div></label>
+        <p className="muted-text">Gunakan huruf kecil, angka, dan tanda hubung.</p>
         {slugChanged && detail.activeRelease && <button type="button" className="button" disabled={working || cleanSlug.length < 3} onClick={() => action(() => api(`${path}/slug`, 'PATCH', { slug: cleanSlug }), 'Alamat tautan diperbarui.')}>Simpan alamat tautan</button>}
         <label>Hak baca<Select value={selectedVisibility} options={Object.entries(accessLabels).filter(([key]) => !personalRows || key !== 'public').map(([key, name]) => ({ value: key, label: name }))} onChange={value => setVisibility(value as Visibility)} /></label>
-        <p className="muted-text">{selectedVisibility === 'public' ? 'Dashboard akan masuk ke katalog yang dapat dilihat siapa saja.' : selectedVisibility === 'link' ? 'Siapa pun yang menerima tautan berbagi dapat langsung membuka dashboard tanpa perlu masuk akun.' : 'Pembaca perlu masuk dengan akun yang emailnya tercantum pada undangan.'}{personalRows && ' Dashboard per individu tidak ditampilkan di katalog publik.'}</p>
-        <div className="actions"><button className="button primary" disabled={working || !detail.preview || detail.preview.demo || cleanSlug.length < 3} onClick={() => action(async () => {
+        <section className="access-preview" aria-label="Pratinjau akses pembaca">
+          <h3>Siapa yang dapat membaca</h3>
+          <p>{readerAccess[selectedVisibility]}</p>
+          <p>Katalog · {catalogAccess[selectedVisibility]}</p>
+          {personalRows && <p>Data per petugas mencakup kolom yang ditandai tampil untuk pembaca.</p>}
+        </section>
+        <div className="actions"><button className="button primary" disabled={working || pending || !detail.preview || detail.preview.demo || cleanSlug.length < 3} onClick={() => action(async () => {
           await api(`${path}/publish`, 'POST', { expectedRevision: detail.draftRevision, visibility: selectedVisibility, slug: cleanSlug })
           await ensureShareLink(selectedVisibility)
         }, 'Dashboard terbit.')}><CheckCircle2 size={16} /> {detail.archivedAt ? 'Terbitkan kembali' : detail.activeRelease ? 'Terbitkan perubahan draf' : 'Terbitkan dashboard'}</button>{canChangeAccess && <button className="button" disabled={working} onClick={() => action(async () => {
           await api(`${path}/access`, 'PATCH', { visibility: selectedVisibility })
           await ensureShareLink(selectedVisibility)
         }, 'Hak baca diperbarui.')}>Ubah hak baca</button>}</div>
-        {(!detail.preview || detail.preview.demo) && <Alert tone="info">Terapkan berkas kegiatan untuk mengganti data contoh sebelum menerbitkan.</Alert>}
-        {detail.activeRelease && !detail.archivedAt && <>
-          {detail.visibility === 'link' && secret && <label>Tautan berbagi (bisa dibuka siapa saja)<input value={secret} readOnly onFocus={event => event.target.select()} /></label>}
-          <label>{detail.visibility === 'link' ? 'Tautan pembaca (pengelola / penerima sesi aktif)' : 'Tautan pembaca'}<input value={readerLink} readOnly onFocus={event => event.target.select()} /></label>
-          <button className="button subtle" onClick={() => setArchiveForm(!archiveForm)}>Arsipkan dashboard</button>
-          {archiveForm && <><Alert tone="info">Dashboard sementara disembunyikan dari katalog dan pembaca. Rilis tersimpan di Studio.</Alert><button className="button" disabled={working} onClick={() => action(() => api(`${path}/archive`, 'POST', { expectedRevision: detail.draftRevision }), 'Dashboard diarsipkan.', () => setArchiveForm(false))}>Konfirmasi pengarsipan</button></>}</>}</div>
+        {initialData && <Alert tone="info">Terapkan data kegiatan sebelum menerbitkan.
+          {detail.canUpload && <Link className="text-button" to="?tab=data">Unggah data awal</Link>}
+        </Alert>}
+        {detail.activeRelease && !detail.archivedAt && shareAddress && <div className="form-stack">
+          <label>{detail.visibility === 'link' ? 'Tautan berbagi berkode' : detail.visibility === 'invite' ? 'Alamat untuk akun undangan' : 'Tautan pembaca aktif'}<input value={shareAddress} readOnly onFocus={event => event.target.select()} /></label>
+          <button type="button" className="button" onClick={() => {
+            navigator.clipboard.writeText(shareAddress).then(() => setSuccess('Tautan disalin.'), () => setError('Blok alamat tautan lalu salin melalui browser.'))
+          }}>Salin tautan</button>
+        </div>}
+        </div>
       </section>
-      <section className="panel studio-panel"><div className="panel-heading"><span className="metric-icon blue-icon"><Link2 size={20} /></span><div><h2>Izin pembaca</h2><p>Kelola tautan berbagi dan undangan email.</p></div></div>
-        {detail.visibility === 'link' && detail.activeRelease && <div className="form-stack"><button className="button" disabled={working} onClick={() => action(() => api<{ secret: string; slug: string }>(`${path}/grants`, 'POST', {}), 'Tautan berbagi baru dibuat.', result => setSecret(`${location.origin}/bagikan#${result.slug}.${result.secret}`))}><Link2 size={16} /> Buat atau rotasi tautan</button>
-          {secret && <label>Salin tautan berbagi<input value={secret} readOnly onFocus={event => event.target.select()} /></label>}</div>}
+      <div className="publication-secondary">
+      <details className="panel studio-panel publication-options"><summary>Izin pembaca</summary>
+        {detail.visibility === 'link' && detail.activeRelease && !detail.archivedAt && <div className="form-stack"><button className="button" disabled={working} onClick={() => action(() => api<{ secret: string; slug: string }>(`${path}/grants`, 'POST', {}), 'Tautan berbagi baru dibuat.', result => setSecret(`${location.origin}/bagikan#${result.slug}.${result.secret}`))}><Link2 size={16} /> Buat atau rotasi tautan</button>
+          {!secret && <p className="muted-text">Tautan baru tampil di panel publikasi setelah dibuat. Rotasi mencabut tautan sebelumnya.</p>}</div>}
         <form onSubmit={invite} className="form-stack"><label>Email undangan<input type="email" name="email" required maxLength={100} placeholder="pembaca@bps.go.id" /></label><button className="button" disabled={working}>Tambah undangan</button></form>
         <div className="job-list">{detail.grants.map(grant => <div className="grant-entry" key={grant.id}><span>{grant.email || 'Tautan berbagi aktif'}</span><button className="button subtle danger-text" disabled={working} onClick={() => action(() => api(`${path}/grants/${grant.id}`, 'DELETE'), 'Izin dicabut.', () => setSecret(''))}>Cabut</button></div>)}</div>
-      </section>
-      <section className="panel studio-panel"><div className="panel-heading"><span className="metric-icon blue-icon"><Users size={20} /></span><div><h2>Operator data</h2><p>Tugaskan operator satker pada dashboard ini.</p></div></div>
+      </details>
+      <details className="panel studio-panel publication-options"><summary>Operator data</summary>
         {detail.operators.map(operator => <label className="check" key={operator.id}><input type="checkbox" disabled={working} checked={operator.assigned} onChange={event => action(() => api(`${path}/operators/${operator.id}`, 'PATCH', { enabled: event.target.checked }), 'Penugasan diperbarui.')} /> {operator.name} <small>{operator.email}</small></label>)}
         {!detail.operators.length && <p className="empty-inline">Belum ada akun operator pada satker ini.</p>}
-      </section>
-      <section className="panel studio-panel"><div className="panel-heading"><span className="metric-icon"><Settings size={20} /></span><div><h2>Pengaturan kegiatan</h2><p>Kelola status operasional dan rilis yang dibuka pembaca.</p></div></div>
+      </details>
+      <details className="panel studio-panel publication-options"><summary>Pengaturan kegiatan</summary>
         {detail.canClose && <div className="form-stack"><button className="button" disabled={working} onClick={() => setCloseForm(!closeForm)}>{closed ? 'Buka kembali' : 'Tandai selesai'}</button>
           {closeForm && <form className="form-stack" onSubmit={event => { event.preventDefault(); void action(() => api(`${path}/${closed ? 'reopen' : 'close'}`, 'POST', { expectedActivityRevision: detail.activityRevision, reason: closingReason.trim() || undefined }), closed ? 'Kegiatan dibuka kembali.' : 'Kegiatan ditandai selesai.', () => { setCloseForm(false); setClosingReason('') }) }}>
             {!closed && <Alert tone="info">{detail.preview ? `Kondisi terakhir ${conditionDate(detail.preview.condition.date)} · ${detail.preview.condition.time} WIB. ` : ''}{detail.jobs.filter(job => ['ready', 'uploaded', 'validating'].includes(job.status)).length} unggahan menunggu. Laporan terbit tetap dapat dibaca.</Alert>}
             <label>Alasan {closed ? 'pembukaan kembali' : 'penutupan (opsional)'}<input value={closingReason} onChange={event => setClosingReason(event.target.value)} required={closed} minLength={3} maxLength={300} /></label><button className="button primary" disabled={working}>Konfirmasi {closed ? 'buka kembali' : 'selesai'}</button>
           </form>}
         </div>}
-        {!!(detail.preview?.history ?? history).length && <div className="form-stack"><label>Pulihkan rilis<Select value={release} options={[{ value: '', label: 'Pilih kondisi dan versi' }, ...(detail.preview?.history ?? history).map(item => ({ value: item.id, label: `${conditionDate(item.date)} · ${item.time} WIB · v${item.version}` }))]} onChange={setRelease} /></label><button className="button" disabled={working || !release} onClick={() => action(() => api(`${path}/rollback`, 'POST', { releaseId: release, expectedRevision: detail.draftRevision }), 'Rilis sebelumnya dipulihkan sebagai versi baru.')}>Pulihkan rilis pilihan</button></div>}
-      </section>
+        {detail.activeRelease && !detail.archivedAt && <details className="form-stack"><summary>Arsipkan dashboard</summary>
+          <p>Dashboard disembunyikan dari pembaca dan katalog. Rilis tersimpan di Studio.</p>
+          <button className="button" disabled={working || pending} onClick={() => action(() => api(`${path}/archive`, 'POST', { expectedRevision: detail.draftRevision }), 'Dashboard diarsipkan.')}>Konfirmasi pengarsipan</button>
+        </details>}
+        {!!(detail.preview?.history ?? history).length && <div className="form-stack"><label>Pulihkan rilis<Select value={release} options={[{ value: '', label: 'Pilih kondisi dan versi' }, ...(detail.preview?.history ?? history).map(item => ({ value: item.id, label: `${conditionDate(item.date)} · ${item.time} WIB · v${item.version}` }))]} onChange={setRelease} /></label><button className="button" disabled={working || pending || !release} onClick={() => action(() => api(`${path}/rollback`, 'POST', { releaseId: release, expectedRevision: detail.draftRevision }), 'Rilis sebelumnya dipulihkan sebagai versi baru.')}>Pulihkan rilis pilihan</button></div>}
+      </details>
+      </div>
     </div>
   </>
 }

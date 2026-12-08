@@ -99,6 +99,23 @@ Setiap entri registry mendefinisikan type/version, skema props, nilai awal, edit
 
 **Header bertema Sumatera Barat.** Mulai dengan header polos dan satu aset lokal statis. Periksa asal dan hak penggunaan `src/landscape.svg` sebelum memasukkannya ke katalog. Untuk Rumah Gadang, sediakan ilustrasi yang haknya dimiliki/diperoleh instansi dengan lapisan terkurasi (langit, bukit, bangunan). Pengguna memilih komposisi dan warna aksen dari preview. Manifest aset menyimpan sumber, pembuat, bukti izin, lisensi redistribusi dalam builder, teks atribusi dan poster PNG/SVG. Lisensi penggunaan ilustrasi di satu laman dapat berbeda dengan hak membagikannya sebagai koleksi untuk dipilih. Tinjau unDraw/Storyset per penggunaan; tampilkan kredit sesuai izin pada web dan ekspor. Tahap berikutnya dapat memakai Lottie/Rive dengan poster yang sama untuk ekspor, reduced-motion, koneksi lambat atau gagal muat. [unDraw](https://undraw.co/license) · [Storyset](https://storyset.com/terms)
 
+### 5.1 Kepadatan tampilan laptop sekitar 80%
+
+Pada zoom browser 100%, targetkan ukuran komponen dan jarak antarelemen sekitar **80% dari ukuran laptop saat audit 24 November 2026**. Mulai dari navbar dan sidebar, kemudian terapkan ritme yang sama pada katalog, Studio semua templat, dan dashboard pembaca. Gunakan ukuran per komponen melalui CSS responsif. Pertahankan lebar area kerja yang tersedia untuk tabel dan grafik.
+
+| Elemen | Acuan CSS saat audit | Target laptop |
+|---|---:|---:|
+| Tinggi navbar | 70 px | 56 px |
+| Logo dan jarak antarkelompok navbar | 39 px dan 20 px | 32 px dan 16 px |
+| Lebar sidebar pada 1280–1440 px | 218 px | 176 px |
+| Tinggi visual tombol toolbar dan tab Studio | 44 px | 36 px untuk mouse atau trackpad |
+| Padding atas dan samping konten pada 1280–1440 px | 24 px dan 32 px | 20 px dan 26 px |
+| Padding panel Studio | 17 px | 14 px |
+
+Susun identitas Pansus di kiri dan tindakan akun di kanan dalam satu baris. Kurangi ruang kosong sebelum memperkecil teks. Gunakan 14 px sebagai acuan teks isi, pertahankan keterbacaan angka dan label, serta sediakan area sentuh minimal 44 × 44 px pada perangkat sentuh. Terapkan melalui media layar sehingga PDF dan PNG tetap memakai tata letak ekspornya sendiri. Pengaturan zoom dan ukuran huruf pengguna harus tetap berfungsi.
+
+**Uji penerimaan SOL.** Ambil tangkapan sebelum dan sesudah pada 1280 × 720, 1366 × 768, dan 1440 × 900 dengan halaman, sesi, data, dan zoom 100% yang sama. Ukur tinggi navbar dan lebar sidebar dalam CSS piksel. Di Studio dan laporan publik, catat posisi vertikal baris data atau bidang input pertama. Targetkan posisi yang lebih tinggi pada layar tanpa memotong label, menutupi fokus keyboard dengan navbar, atau menimbulkan gulir horizontal seluruh halaman. Periksa kembali pada lebar 390 px, perangkat sentuh, dan zoom 200%. [Temuan 16 dalam audit Pansus](docs/audit-pansus-2026-11-24/AUDIT.md#kepadatan-laptop)
+
 ## 6. Model penyimpanan dan kueri
 
 | Koleksi atau penyimpanan | Isi, kunci dan pola akses |
@@ -274,6 +291,8 @@ Gunakan error envelope dengan code, pesan operator, field/location, retryable, r
 | 5 | Dari instance staging Sumopod, worker mendapat satu draf valid melalui Hermes dan router. Setelah redeploy, ulangi dengan skill versi yang tercatat dan buktikan jalur manual tetap berfungsi saat koneksi diputus. |
 
 ## 12. Handoff ke GPT 6.1 Sol
+
+**Status 24 November 2026.** Perbaikan audit portal dan Studio telah diterbitkan ke Vercel. Target laptop tercapai untuk navbar 56 px, sidebar 176 px, dan tab Studio 36 px. Regresi unggahan dan pemulihan edit draf masuk ke pengujian E2E. Menu pembaca menyediakan Ringkasan PNG serta Rincian PDF. Pengujian lokal juga mencakup hingga 5.000 baris sintetis untuk tabel petugas dan rincian UB. Pelaksanaan pilot, pengukuran beban staging dan pemulihan cadangan masih perlu dijadwalkan bersama pengelola. [Catatan pelaksanaan dan hasil ukur](docs/audit-pansus-2026-11-24/AUDIT.md#6-hasil-implementasi-dan-verifikasi)
 
 Mulai dari tahap 0 dan satu alur PES yang dapat dijalankan ujung ke ujung. Periksa file sumber pada §2, catat pemetaan field dan jam kondisi aktual ketika membangun fixture. Gunakan berkas sintetis untuk repo dan CI. Implementasikan kontrak dan uji angka sebelum memperluas editor. Pada akhir setiap tahap, laporkan perubahan, cara menjalankan, hasil uji, contoh peran pengguna dan kriteria yang masih terbuka. Semua jalur pembuatan harus berbagi renderer, validator, evaluator dan API publikasi.
 

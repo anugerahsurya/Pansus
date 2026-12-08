@@ -6,6 +6,7 @@ import { Avatar } from './avatar'
 
 export const AuthContext = createContext<{ user: Account | null | undefined; setUser: (user: Account | null) => void }>({ user: undefined, setUser: () => {} })
 export const useAuth = () => useContext(AuthContext)
+export const canOpenStudio = (user: Account) => user.permissions.dashboards || user.role === 'operator'
 
 const appRoots = new Set(['', 'masuk', 'bagikan', 'katalog', 'template', 'panduan', 'profil', 'pengguna', 'studio', 'render'])
 export function isPublishedPath(pathname: string) {
@@ -59,8 +60,10 @@ export function Shell({ children }: { children: ReactNode }) {
       </div>}
       <span className="masthead-office"><b>Badan Pusat Statistik</b><small>Provinsi Sumatera Barat</small></span>
       <nav className="masthead-tools" aria-label="Bantuan dan akun">
-        {user && !standalone && <NavLink to="/panduan" className="masthead-action" aria-label="Panduan operator" onClick={() => setOpen(false)}><BookOpen size={18} aria-hidden="true" /><span>Panduan operator</span></NavLink>}
-        {user && standalone && <Link to="/studio" className="masthead-action" aria-label="Studio pengelola"><BarChart3 size={18} aria-hidden="true" /><span>Studio</span></Link>}
+        {user && canOpenStudio(user) && !standalone && <NavLink to="/panduan" className="masthead-action" aria-label="Panduan operator" onClick={() => setOpen(false)}><BookOpen size={18} aria-hidden="true" /><span>Panduan operator</span></NavLink>}
+        {user && standalone && (canOpenStudio(user)
+          ? <Link to="/studio" className="masthead-action" aria-label="Studio pengelola"><BarChart3 size={18} aria-hidden="true" /><span>Studio</span></Link>
+          : <Link to="/katalog" className="masthead-action" aria-label="Katalog kegiatan"><LayoutGrid size={18} aria-hidden="true" /><span>Katalog</span></Link>)}
         <button className="masthead-action mode-toggle" type="button" aria-label="Mode gelap" aria-pressed={dark} onClick={toggleMode}>{dark ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}</button>
         {user ? <NavLink className="masthead-action masthead-account" aria-label="Profil" to="/profil" onClick={() => setOpen(false)}><Avatar number={user.avatar} size={27} /><span>{user.name.split(' ')[0]}</span></NavLink>
           : pathname !== '/masuk' && !standalone && <Link to="/masuk" className="masthead-action masthead-account" aria-label="Masuk"><LogIn size={18} aria-hidden="true" /><span>Masuk</span></Link>}
@@ -74,10 +77,10 @@ export function Shell({ children }: { children: ReactNode }) {
           <li><NavLink to="/katalog" onClick={() => setOpen(false)}><LayoutGrid aria-hidden="true" /> Katalog kegiatan</NavLink></li>
           <li><NavLink to="/template" onClick={() => setOpen(false)}><PanelTop aria-hidden="true" /> Galeri template</NavLink></li>
         </ul>
-        <ul className="sidebar-workspace">
-          <li><NavLink to="/studio" onClick={() => setOpen(false)}><BarChart3 aria-hidden="true" /> Studio pengelola</NavLink></li>
+        {user && (canOpenStudio(user) || user.permissions.users) && <ul className="sidebar-workspace">
+          {canOpenStudio(user) && <li><NavLink to="/studio" onClick={() => setOpen(false)}><BarChart3 aria-hidden="true" /> Studio pengelola</NavLink></li>}
           {user?.permissions.users && <li><NavLink to="/pengguna" onClick={() => setOpen(false)}><UsersRound aria-hidden="true" /> Kelola pengguna</NavLink></li>}
-        </ul>
+        </ul>}
       </nav>
       <small className="sidebar-footer">© {new Date().getFullYear()} BPS Sumatera Barat</small>
     </aside>}

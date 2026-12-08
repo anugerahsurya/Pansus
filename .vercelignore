@@ -1,0 +1,11 @@
+/*
+!api
+!apps
+!fixtures
+!packages
+!templates
+!package.json
+!package-lock.json
+!tsconfig.json
+!vercel.json
+/fixtures/synthetic/generated/

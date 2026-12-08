@@ -1,14 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as xlsx from 'xlsx'
-import { suggestCsv } from '../apps/api/src/gemini'
-import { readDataset } from '../packages/adapters/index'
+import { suggestCsv, suggestInitialLayout } from '../apps/api/src/gemini'
+import { inspectInitialFile, readDataset } from '../packages/adapters/index'
 import { exampleFiles } from '../fixtures/synthetic/index'
 import { templateDefinition } from '../templates/index'
 
 function response(output: object) {
   return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output) }] } }] })
 }
+
+test('analisis beberapa sumber mengirim statistik struktur dan mengabaikan isi sel', async () => {
+  process.env.GEMINI_API_KEY = 'uji-unit'
+  const { profile } = inspectInitialFile({
+    name: 'REKAP-PRIVATE.csv',
+    bytes: Buffer.from('nama petugas,progres persen,skor\nNAMA-RAHASIA,75%,10\nREKAP-RAHASIA,84%,typo-rahasia'),
+  })
+  const output = await suggestInitialLayout([profile], [], async (_url, request) => {
+    assert.doesNotMatch(String(request?.body), /NAMA-RAHASIA|REKAP-PRIVATE|REKAP-RAHASIA|typo-rahasia|75%|nama petugas/i)
+    assert.match(String(request?.body), /progres persen/)
+    return response({ sources: [{ source: 0, identity: 0, progress: { actual: 1 } }], relations: [] })
+  })
+  assert.equal(output?.sources[0].progress?.actual, 1)
+  assert.equal(profile.grain, 'person')
+})
 
 test('Gemini menganalisis lembar XLSX dan XLS dengan persen Excel yang tersimpan sebagai pecahan', async () => {
   process.env.GEMINI_API_KEY = 'uji-unit'

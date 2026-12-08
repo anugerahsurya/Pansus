@@ -1,12 +1,11 @@
 import * as xlsx from 'xlsx'
-import type { TemplateId } from '../../packages/contracts/index'
 import type { InputFile } from '../../packages/adapters/index'
 import { pesRegions, sumbar } from '../../templates/regions'
 
 const encode = (name: string, content: string): InputFile => ({ name, bytes: new TextEncoder().encode(content) })
 const csv = (name: string, rows: (string | number)[][]) => encode(name, rows.map(row => row.join(',')).join('\n') + '\n')
 export const exampleDates = { pes: ['2026-11-13', '2026-11-14'], susenas: ['2026-03-10', '2026-03-11'] } as const
-export function exampleFiles(template: Exclude<TemplateId, 'custom'>, day: 0 | 1): Record<string, InputFile> {
+export function exampleFiles(template: keyof typeof exampleDates, day: 0 | 1): Record<string, InputFile> {
   if (template === 'pes') {
     const headers = ['wilayah', 'open', 'draft', 'submitted by pencacah', 'completed by pengawas', 'rejected by pengawas', 'revoked by pengawas']
     const sls: (string | number)[][] = [['level_2_full_code', 'belum', 'sedang', 'selesai']]

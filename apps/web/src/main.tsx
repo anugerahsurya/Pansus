@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import '@fontsource-variable/plus-jakarta-sans'
 import { api, type Account } from './api'
 import { AuthContext, Loading, Shell, useAuth } from './common'
@@ -43,4 +43,5 @@ function App() {
   </Routes></Suspense></Shell></AuthContext.Provider>
 }
 
-createRoot(document.getElementById('root')!).render(<BrowserRouter><App /></BrowserRouter>)
+const router = createBrowserRouter([{ path: '*', element: <App /> }])
+createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

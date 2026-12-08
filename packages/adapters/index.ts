@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import { parse } from 'csv-parse/sync'
 import { unzipSync } from 'fflate'
 import * as xlsx from 'xlsx'
-import { activeFields, dateSchema, joinIdentity, timeSchema, type CollectionReport, type DataRow, type Dataset, type DatasetData, type Field, type Notice, type SnapshotData, type TemplateId, type UploadMapping, type Value, type Values } from '../contracts/index'
-import { analysisFormat } from '../contracts/csv-analysis'
+import { activeFields, dateSchema, joinIdentity, timeSchema, type AssignmentDetailRow, type CollectionReport, type DataRow, type Dataset, type DatasetData, type Field, type Notice, type ObservationGrain, type SnapshotData, type TemplateId, type UploadMapping, type Value, type Values } from '../contracts/index'
+import { analysisFormat, initialColumnId, initialPreviewRows, type InitialColumn, type InitialSource } from '../contracts/csv-analysis'
 import { parseDateTime } from '../contracts/datetime'
 import { applyFormulas } from '../metrics/index'
 import { findRegion, pesRegions, sumbar } from '../../templates/regions'
@@ -11,6 +12,7 @@ export type InputFile = { name: string; bytes: Uint8Array }
 const MAX_ROWS = 10_000
 const MAX_COLUMNS = 100
 const regionHeaders = ['kode wilayah', 'kode_wilayah', 'wilayah', 'level_2_full_code', 'kode kab/kota', 'nama kab/kota', 'code', 'kode', 'kabupaten/kota']
+const subSlsHeaders = ['kode_sub_sls', 'kode sub sls', 'kode sub-sls']
 const personHeaders = [
   'nama petugas', 'nama petugas lapangan', 'nama pencacah', 'nama pengawas', 'nama pegawai', 'nama peserta',
   'nama operator', 'nama lengkap', 'nama', 'full name', 'name', 'id petugas', 'kode petugas', 'petugas id',
@@ -26,7 +28,7 @@ const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase().r
 const statusFields = ['open', 'draft', 'submitted', 'completed', 'rejected', 'revoked']
 const num = (value: unknown) => typeof value === 'number' ? value : 0
 const own = (object: object, key: string) => Object.hasOwn(object, key)
-type Source = { headers: string[]; rows: { cells: unknown[]; location: string; percentColumns?: Set<number> }[]; headerRow?: number; sheet?: string }
+type Source = { headers: string[]; rows: { cells: unknown[]; location: string; percentColumns?: Set<number> }[]; headerRow?: number; sheet?: string; jsonPath?: string }
 
 export class ImportError extends Error {
   constructor(public readonly notice: Notice) { super(notice.message) }
@@ -143,9 +145,9 @@ function jsonSource(text: string, file: InputFile, mapping: UploadMapping, match
   const root = path ? nested(parsed, path) : parsed
   if (!Array.isArray(root) || root.some(row => !row || typeof row !== 'object' || Array.isArray(row))) invalid('INVALID_JSON_ROWS', 'Pilih jalur yang menunjuk ke daftar objek data.', file.name)
   if (root.length > MAX_ROWS) invalid('TOO_MANY_ROWS', 'Maksimum 10.000 baris per dataset.', file.name)
-  const headers = [...new Set([...root.flatMap(row => Object.keys(row)), mapping.region, ...Object.values(mapping.columns ?? {})].filter((key): key is string => Boolean(key)))].sort()
+  const headers = [...new Set([...root.flatMap(row => Object.keys(row)), mapping.region, ...(mapping.identityColumns ?? []), ...Object.values(mapping.columns ?? {})].filter((key): key is string => Boolean(key)))].sort()
   if (headers.length > MAX_COLUMNS) invalid('TOO_MANY_COLUMNS', 'Maksimum 100 kolom.', file.name)
-  return { headers: headers.map(normalize), rows: root.map((row, i) => ({ cells: headers.map(header => own(row, header) ? row[header] : nested(row, header)), location: `${path || '$'}[${i}]` })) }
+  return { jsonPath: path, headers: headers.map(normalize), rows: root.map((row, i) => ({ cells: headers.map(header => own(row, header) ? row[header] : nested(row, header)), location: `${path || '$'}[${i}]` })) }
 }
 
 function readCsv(text: string, file: InputFile, mapping: UploadMapping, matches?: HeaderMatch): Source {
@@ -203,7 +205,7 @@ function value(input: unknown, field: Field, location: string, blankZero: boolea
   const result = numericInput(text)
   if (Number.isNaN(result)) invalid('INVALID_NUMBER', `Kolom ${field.label} harus berisi angka.`, location)
   if (!Number.isFinite(result) || Math.abs(result) > 1e11 || (field.unit === 'count' && (!Number.isSafeInteger(result) || result < 0))) invalid('INVALID_NUMBER', `Nilai ${field.label} di luar rentang yang didukung.`, location)
-  return field.unit === 'percent' && !excelPercent && (percentText || field.scale !== 'fraction') ? result / 100 : result
+  return field.unit === 'percent' && (percentText || !excelPercent && field.scale !== 'fraction') ? result / 100 : result
 }
 
 export function profileAnalysisFile(file: InputFile, mapping: Pick<UploadMapping, 'sheet' | 'headerRow' | 'stopRow'>, identity?: string) {
@@ -242,6 +244,209 @@ const province = (input: unknown) => /^(prov(?:insi)?[. ]+(sumbar|sumatera barat
 const fieldHeaders = (field: Field) => [field.id, field.label, ...field.aliases].map(normalize)
 const slsFields = ['belum', 'sedang', 'selesai']
 const regionText = (input: unknown) => String(input ?? '').trim().replace(/^(13\d{2})[.,]0+$/, '$1')
+const subSlsCode = (input: unknown) => {
+  const code = typeof input === 'string' ? input.trim() : ''
+  return /^\d{16}$/.test(code) && findRegion(code.slice(0, 4)) ? code : null
+}
+
+const geographicCodeWidths = { subdistrict: 7, village: 10, sls: 14, sub_sls: 16 } as const
+type BpsGrain = keyof typeof geographicCodeWidths
+
+function bpsObservation(input: unknown, grain: BpsGrain) {
+  if (grain === 'sub_sls' && typeof input !== 'string') return undefined
+  const value = typeof input === 'number' && Number.isSafeInteger(input) ? String(input) : typeof input === 'string' ? input.trim() : ''
+  const code = value.replace(/[ ./-]/g, '')
+  return /^13[0-9]+$/.test(code) && code.length === geographicCodeWidths[grain] && findRegion(code.slice(0, 4)) ? code : undefined
+}
+
+function geographyHeader(header: string): BpsGrain | undefined {
+  if (/\b(?:sub sls|subsls|ssls)\b/.test(header)) return 'sub_sls'
+  if (/\bsls\b/.test(header)) return 'sls'
+  if (/\b(?:desa|kelurahan|village)\b/.test(header)) return 'village'
+  if (/\b(?:kecamatan|kec|subdistrict)\b/.test(header)) return 'subdistrict'
+}
+
+function fingerprintFile(file: InputFile) {
+  return createHash('sha256').update(file.bytes).digest('hex')
+}
+
+function cellRepairs(file: InputFile, mapping: UploadMapping) {
+  const repair = mapping.repair
+  if (!repair?.cells.length || repair.fileHash !== fingerprintFile(file)) return new Map<string, string>()
+  return new Map(repair.cells.map(cell => [JSON.stringify([cell.location, normalize(cell.column)]), cell.value]))
+}
+
+function identityPart(input: unknown) {
+  if (typeof input !== 'string' && (typeof input !== 'number' || !Number.isFinite(input))) return ''
+  const key = String(input).trim()
+  return key.length <= 120 ? normalize(key) : ''
+}
+
+function uniqueIdentityPairs(columns: InitialColumn[], rows: Source['rows']): [number, number][] {
+  const complete = columns.flatMap(({ index, filled }) => {
+    if (filled !== rows.length) return []
+    const ids = new Map<string, number>()
+    const values = new Uint16Array(rows.length)
+    for (const [row, { cells }] of rows.entries()) {
+      const key = identityPart(cells[index])
+      if (!key) return []
+      if (!ids.has(key)) ids.set(key, ids.size)
+      values[row] = ids.get(key)!
+    }
+    return [{ index, values, distinct: ids.size }]
+  })
+  const pairs: [number, number][] = []
+  for (const [index, left] of complete.entries()) for (let i = index + 1; i < complete.length; i++) {
+    const right = complete[i]
+    if (left.distinct * right.distinct < rows.length) continue
+    if (left.distinct < rows.length && right.distinct < rows.length) {
+      const seen = new Set<number>()
+      for (let row = 0; row < rows.length; row++) {
+        const key = left.values[row] * right.distinct + right.values[row]
+        if (seen.has(key)) break
+        seen.add(key)
+      }
+      if (seen.size !== rows.length) continue
+    }
+    pairs.push([left.index, right.index])
+  }
+  return pairs
+}
+
+export type InspectedInitialSource = { profile: InitialSource; keys: Map<number, Set<string>>; preview: () => DatasetData }
+export function inspectInitialFile(file: InputFile): InspectedInitialSource {
+  const recognizesHeader = (headers: string[]) => headers.some(header => {
+    const words = personHeader(header)
+    return regionHeaders.includes(header) || personHeaders.includes(words) || geographyHeader(words) || /\b(?:id|kode)\b/.test(words)
+  })
+  const parsed = source(file, {}, recognizesHeader)
+  const rows = parsed.rows.filter(row => row.cells.some(cell => cell != null && cell !== '') &&
+    !row.cells.every((cell, index) => normalize(cell) === parsed.headers[index]))
+  if (!rows.length) invalid('EMPTY_DATA', 'Berkas belum memiliki baris data.', file.name)
+  const occurrences = new Map<string, number>()
+  parsed.headers.forEach(header => occurrences.set(header, (occurrences.get(header) ?? 0) + 1))
+  const keys = new Map<number, Set<string>>()
+  const columns = parsed.headers.flatMap((header, index): InitialColumn[] => {
+    if (!header || header.length > 120 || occurrences.get(header) !== 1) return []
+    const entries = rows.flatMap(row => {
+      const input = row.cells[index]
+      return input == null || input === '' ? [] : [{ input, location: row.location, excelPercent: row.percentColumns?.has(index) ?? false }]
+    })
+    const values = entries.map(item => String(item.input).trim())
+    const words = personHeader(header)
+    const geo = geographyHeader(words)
+    const personal = personHeaders.includes(words) || /\b(?:individu|orang|petugas|pegawai|pencacah|pengawas|responden|peserta|siswa|mahasiswa|karyawan|person|employee|user)\b/.test(words)
+    const coded = /\b(?:id|kode|code|key|nomor|nik|nip)\b/.test(words) || values.some(value => /^0\d+$/.test(value))
+    const inferredBps = geo && geo !== 'sub_sls' && values.every(value => bpsObservation(value, 'sub_sls')) ? 'sub_sls' : geo
+    const meaningful = entries.filter(entry => !province(entry.input))
+    let grain: ObservationGrain | undefined
+    if (meaningful.length && inferredBps && meaningful.every(({ input }) => bpsObservation(input, inferredBps))) grain = inferredBps
+    else if (meaningful.length && (regionHeaders.includes(header) || /\b(?:kabupaten|kab|kota)\b/.test(words)) &&
+      meaningful.every(({ input }) => findRegion(regionText(input)))) grain = 'district'
+    else if (personal) grain = 'person'
+    const identifiers = new Set(meaningful.map(({ input }) => grain === 'district' ? findRegion(regionText(input))!.code :
+      grain && grain in geographicCodeWidths ? bpsObservation(input, grain as BpsGrain)! : normalize(input)).filter(Boolean))
+    const primary = entries.length === rows.length && identifiers.size > 0 &&
+      (grain && grain !== 'person' ? meaningful.length === identifiers.size && entries.length - meaningful.length <= 1 : identifiers.size === rows.length)
+    if (identifiers.size && (grain || coded || primary && !values.every(value => Number.isFinite(numericInput(value))))) keys.set(index, identifiers)
+    const numbers = values.map(value => numericInput(value.replace(/\s*%$/, ''))).filter(Number.isFinite)
+    const mostlyNumeric = numbers.length === entries.length || numbers.length >= 2 && numbers.length / entries.length >= .8
+    const explicitlyPercent = /%|\b(?:persen|percent|percentage)\b/.test(words) || values.some(value => value.endsWith('%'))
+    const fraction = entries.some(entry => entry.excelPercent)
+    const chronological = entries.length > 0 && entries.every(({ input }) => parseDateTime(input))
+    const unit: Field['unit'] = grain && grain !== 'person' || coded || personal ? 'category' : chronological ? 'datetime' :
+      numbers.length && mostlyNumeric ? fraction || explicitlyPercent ? 'percent' :
+        numbers.every(number => Number.isSafeInteger(number) && number >= 0) ? 'count' : 'number' : 'category'
+    const scale = unit === 'percent' ? fraction ? 'fraction' : 'percentage' : undefined
+    const numericType = unit === 'category' ? 'number' : unit
+    const issues: InitialColumn['issues'] = { count: 0, cells: [] }
+    const proposed = { label: header, unit: numericType, scale, nullable: true } as Field
+    for (const entry of entries) {
+      try { value(entry.input, proposed, entry.location, false, entry.excelPercent) }
+      catch (error) {
+        if (!(error instanceof ImportError)) throw error
+        issues.count++
+        if (issues.cells.length < 10) issues.cells.push({ location: entry.location, value: typeof entry.input === 'object' ? '[struktur data]' : String(entry.input).slice(0, 160) })
+      }
+    }
+    const privateField = personal || /\b(?:nik|nkk|nip|kk|npwp|nisn|nama|name|alamat|address|nomor|telepon|telp|phone|hp|email|surel|password|sandi|assignment id|kbli)\b/i.test(words)
+    return [{ index, header, unit, scale, primary, grain, filled: entries.length, distinct: identifiers.size, private: privateField, issues }]
+  })
+  const identity = columns.find(column => column.primary && column.grain && column.grain !== 'person') ??
+    columns.find(column => column.primary && column.grain === 'person' && !/\b(?:nik|nip|email|surel)\b/.test(personHeader(column.header))) ??
+    columns.find(column => column.primary && keys.has(column.index) && !column.private)
+  const rate = columns.find(column => column.unit === 'percent' && /progres|progress|capaian|penyelesaian/i.test(column.header)) ??
+    columns.find(column => column.unit === 'percent')
+  const actual = columns.find(column => column.unit === 'count' && /^(?:jumlah )?(?:selesai|realisasi|tercapai)\b/.test(personHeader(column.header)))
+  const target = columns.find(column => column.unit === 'count' && /^(?:jumlah )?(?:target|sasaran)\b/.test(personHeader(column.header)))
+  const progress = rate ? { actual: rate.index } : actual && target && actual !== target && rows.some(row => numericInput(String(row.cells[target.index])) > 0)
+    ? { actual: actual.index, target: target.index } : undefined
+  const profile: InitialSource = { fileHash: fingerprintFile(file), rows: rows.length, sheet: parsed.sheet, headerRow: parsed.headerRow,
+    jsonPath: parsed.jsonPath, columns, identity: identity?.index, identityPairs: uniqueIdentityPairs(columns, rows),
+    grain: identity?.grain ?? (identity ? 'record' : undefined), progress }
+  return { profile, keys, preview: () => {
+    const identity = columns.find(column => column.index === profile.identity)
+    const visible = columns.slice(0, 50).filter(column => column !== identity && !column.private)
+    const geographic = profile.grain && profile.grain !== 'person' && profile.grain !== 'record'
+    const observations = geographic && identity ? rows.filter(row => !province(row.cells[identity.index])) : rows
+    return { rows: observations.slice(0, initialPreviewRows).map((row, index) => {
+      const label = identity && !identity.private ? String(row.cells[identity.index] ?? '').trim() : ''
+      const name = (profile.grain === 'district' && label ? findRegion(regionText(label))?.name : undefined) ?? (label || `Baris ${index + 1}`)
+      const values = Object.fromEntries(visible.map(column => {
+        const field: Field = { id: initialColumnId(column.index), label: column.header, unit: column.unit, scale: column.scale, nullable: true, aliases: [], public: true }
+        try { return [field.id, value(row.cells[column.index], field, row.location, false, row.percentColumns?.has(column.index))] }
+        catch (error) {
+          if (!(error instanceof ImportError)) throw error
+          return [field.id, null]
+        }
+      }))
+      return { code: label || String(index + 1), name, values }
+    }) }
+  } }
+}
+
+export function readAssignmentDetails(file: InputFile): AssignmentDetailRow[] {
+  if (!/\.(csv|xlsx|xls)$/i.test(file.name)) invalid('ASSIGNMENT_FILE_FORMAT', 'Pilih CSV atau Excel untuk rincian assignment.', file.name)
+  const parsed = source(file, {}, headers => headers.includes('assignment_id') && headers.includes('status_assignment'))
+  const key = match(parsed.headers, ['assignment_id'], 'ASSIGNMENT_ID', file.name)
+  const subSlsKey = match(parsed.headers, ['kode_sub_sls'], 'KODE_SUB_SLS', file.name)
+  const statusKey = match(parsed.headers, ['status_assignment'], 'STATUS_ASSIGNMENT', file.name)
+  const nameKey = match(parsed.headers, parsed.headers.includes('nama_assignment') ? ['nama_assignment'] : ['nama_usaha'], 'NAMA_ASSIGNMENT atau NAMA_USAHA', file.name)
+  const optional = ['nama_sub_sls', 'jenis_prelist', 'label_keberadaan'].map(header => match(parsed.headers, [header], header, file.name, true))
+  const seen = new Set<string>()
+  const rows = parsed.rows.flatMap(({ cells, location }) => {
+    if (cells.every(cell => cell == null || cell === '')) return []
+    const text = (index: number) => String(cells[index] ?? '').trim()
+    const id = text(key).toLowerCase()
+    if (!id || id.length > 120) invalid('ASSIGNMENT_ID_INVALID', 'Isi ASSIGNMENT_ID yang valid.', location)
+    if (seen.has(id)) invalid('ASSIGNMENT_DETAIL_DUPLICATE', 'ASSIGNMENT_ID muncul lebih dari sekali.', location)
+    seen.add(id)
+    const subSls = subSlsCode(cells[subSlsKey])
+    if (!subSls) invalid('UNKNOWN_REGION', 'KODE_SUB_SLS harus berisi 16 digit kode Sumatera Barat dalam format teks.', location)
+    const status = text(statusKey)
+    if (!status) invalid('VALUE_REQUIRED', 'Isi STATUS_ASSIGNMENT.', location)
+    const [subSlsName, prelist, existence] = optional.map(index => text(index).slice(0, 150) || null)
+    return [{ id, name: text(nameKey).slice(0, 250) || null, subSls, subSlsName, status: status.slice(0, 150), prelist, existence }]
+  })
+  if (!rows.length) invalid('EMPTY_DATA', 'Berkas belum berisi rincian assignment.', file.name)
+  return rows
+}
+
+export function resolveAssignmentBatch(batch: InputFile[], mapping: UploadMapping = {}) {
+  if (!batch.length || batch.length > 2) invalid('ASSIGNMENT_FILE_COUNT', 'Pilih satu atau dua berkas. Dashboard menerima ringkasan Sub-SLS dan rincian assignment (UB).')
+  const files: Partial<Record<'assignment' | 'assignment_detail', InputFile>> = {}
+  const detail = (headers: string[]) => headers.includes('assignment_id') && headers.includes('status_assignment')
+  const summary = (headers: string[]) => headers.includes(normalize(mapping.columns?.total_semua_assignment ?? 'total_semua_assignment')) &&
+    headers.some(header => (mapping.region ? [normalize(mapping.region)] : subSlsHeaders).includes(header))
+  for (const file of batch) {
+    const { headers } = source(file, {}, headers => detail(headers) || summary(headers))
+    const slot = detail(headers) ? 'assignment_detail' : summary(headers) ? 'assignment' : undefined
+    if (!slot) invalid('ASSIGNMENT_FILE_UNKNOWN', 'Jenis berkas belum dikenali. Ringkasan memerlukan TOTAL_SEMUA_ASSIGNMENT dan KODE_SUB_SLS. Rincian UB memerlukan ASSIGNMENT_ID dan STATUS_ASSIGNMENT.', file.name)
+    if (files[slot]) invalid('ASSIGNMENT_FILE_DUPLICATE', `Dua berkas terdeteksi sebagai ${slot === 'assignment' ? 'ringkasan Sub-SLS' : 'rincian assignment (UB)'}. Pilih satu berkas per jenis.`, file.name)
+    files[slot] = file
+  }
+  return files
+}
 
 function readStatusRows(parsed: Source, key: number, statuses: Field[], file: InputFile): DataRow[] {
   const status = match(parsed.headers, statusHeaders, 'Status', file.name)
@@ -265,18 +470,27 @@ function readStatusRows(parsed: Source, key: number, statuses: Field[], file: In
 
 export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMapping, pes: boolean): DatasetData {
   const isPerson = dataset.grain === 'person'
-  const keys = mapping.region ? [normalize(mapping.region)] : isPerson ? personHeaders : regionHeaders
+  const isRecord = dataset.grain === 'record'
+  const codedGrain = dataset.grain in geographicCodeWidths ? dataset.grain as BpsGrain : undefined
+  const pair = mapping.identityColumns?.map(normalize).sort()
+  if (pair && (!isRecord || mapping.region || pair.length !== 2 || !pair[0] || !pair[1] || pair[0] === pair[1])) {
+    invalid('INVALID_COMPOSITE_KEY', 'Pilih dua kolom identitas yang berbeda untuk sumber Baris beridentitas.', file.name)
+  }
+  const keys = pair ?? (mapping.region ? [normalize(mapping.region)] : isPerson ? personHeaders : codedGrain === 'sub_sls' ? subSlsHeaders : regionHeaders)
+  if (!pair && !mapping.region && (isRecord || codedGrain && codedGrain !== 'sub_sls')) invalid('IDENTITY_REQUIRED', 'Pilih kolom identitas atau kode BPS untuk sumber ini.', file.name)
   const inputFields = activeFields(dataset).filter(field => !field.formula && !field.derived)
   const statuses = inputFields.filter(field => (dataset.id === 'sls' ? slsFields : statusFields).includes(field.id))
   const canPivot = pes && statuses.length === inputFields.length && !Object.keys(mapping.columns ?? {}).length
   const isLong = (headers: string[]) => canPivot && headers.some(header => statusHeaders.includes(header)) && headers.some(header => countHeaders.includes(header))
   const aliases = inputFields.flatMap(field => mapping.columns?.[field.id] ? [normalize(mapping.columns[field.id])] : fieldHeaders(field))
   const headersForKey = (headers: string[]) => isPerson && !mapping.region ? headers.map(personHeader) : headers
-  const parsed = source(file, mapping, headers => headersForKey(headers).some(header => keys.includes(header)) && (isLong(headers) || headers.some(header => aliases.includes(header))))
+  const parsed = source(file, mapping, headers => (pair ? pair.every(header => headers.includes(header)) : headersForKey(headers).some(header => keys.includes(header))) &&
+    (isLong(headers) || headers.some(header => aliases.includes(header))))
   const identityHeaders = headersForKey(parsed.headers)
   const namedKey = isPerson && !mapping.region ? keys.find(item => identityHeaders.includes(item)) : undefined
-  const key = match(identityHeaders, namedKey ? [namedKey] : keys, isPerson ? 'Nama atau kode petugas' : 'Kode wilayah', file.name)
-  if (isLong(parsed.headers) && !parsed.headers.some(header => aliases.includes(header))) {
+  const key = match(identityHeaders, pair ? [pair[0]] : namedKey ? [namedKey] : keys, isPerson || isRecord ? 'Identitas observasi' : 'Kode wilayah', file.name)
+  const secondKey = pair ? match(identityHeaders, [pair[1]], pair[1], file.name) : undefined
+  if (!pair && isLong(parsed.headers) && !parsed.headers.some(header => aliases.includes(header))) {
     const rows = readStatusRows(parsed, key, statuses, file)
     if (!rows.length) invalid('EMPTY_DATA', 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
     return { rows }
@@ -288,48 +502,67 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
   const reportedFields = activeFields(dataset).filter(field => field.formula).map(field => ({
     field, index: match(parsed.headers, mapping.columns?.[field.id] ? [mapping.columns[field.id]] : [field.id, field.label, ...field.aliases], field.label, file.name, true),
   })).filter(field => field.index >= 0)
-  if (fields.every(field => field.index === -1) || new Set([key, ...fields.map(field => field.index).filter(index => index >= 0)]).size !== fields.filter(field => field.index >= 0).length + 1) invalid('MAPPING_CONFLICT', 'Pilih kolom sumber yang berbeda untuk setiap indikator.', file.name)
+  const mappedFields = fields.filter(field => field.index >= 0).map(field => field.index)
+  if (!mappedFields.length || new Set(mappedFields).size !== mappedFields.length || !pair && mappedFields.includes(key)) invalid('MAPPING_CONFLICT', 'Pilih kolom sumber yang berbeda untuk setiap indikator.', file.name)
   const rows: DataRow[] = []
   const seen = new Set<string>()
   let reported: Values | undefined
+  const repairs = cellRepairs(file, mapping)
   for (const { cells, location, percentColumns } of parsed.rows) {
     if (cells.every(item => item == null || item === '')) continue
     const input = cells[key]
-    if (normalize(input) === parsed.headers[key]) continue
-    if (isPerson) {
+    if (pair ? cells.every((cell, index) => normalize(cell) === parsed.headers[index]) : normalize(input) === parsed.headers[key]) continue
+    const read = (field: Field, index: number, blankZero: boolean) => {
+      const corrected = repairs.get(JSON.stringify([location, parsed.headers[index]]))
+      return value(corrected ?? cells[index], field, `${location}, ${field.label}`, blankZero, corrected === undefined && percentColumns?.has(index))
+    }
+    if (secondKey !== undefined) {
+      const parts = [identityPart(input), identityPart(cells[secondKey])]
+      if (parts.some(part => !part)) invalid('INCOMPLETE_COMPOSITE_KEY', 'Isi kedua kolom kunci dengan nilai teks atau angka hingga 120 karakter per kolom.', location)
+      const code = `pair:${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`
+      if (seen.has(code)) invalid('DUPLICATE_COMPOSITE_KEY', 'Gabungan kedua nilai kunci muncul lebih dari sekali.', location)
+      seen.add(code)
+      const values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, false)]))
+      rows.push({ code, name: `Baris ${rows.length + 1}`, values, source: location })
+      continue
+    }
+    if (isPerson || isRecord) {
       const name = typeof input === 'string' || typeof input === 'number' ? String(input).trim() : ''
       if (!name || name.length > 120) invalid('INVALID_PERSON', 'Isi nama atau kode petugas hingga 120 karakter.', location)
       const code = normalize(name)
       if (seen.has(code)) invalid('DUPLICATE_PERSON', 'Identitas petugas muncul lebih dari sekali. Gunakan satu baris per orang atau pilih kolom kode yang unik.', location)
       seen.add(code)
-      const values = Object.fromEntries(fields.map(({ field, index }) => [field.id, value(cells[index], field, `${location}, ${field.label}`, false, percentColumns?.has(index))]))
+      const values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, false)]))
       rows.push({ code, name, values, source: location })
       continue
     }
     const isProvince = province(input)
-    const region = isProvince ? null : findRegion(regionText(input))
+    const code = codedGrain ? bpsObservation(input, codedGrain) : undefined
+    const region = isProvince ? null : codedGrain ? (code ? { code, name: code } : null) : findRegion(regionText(input))
     if (pes && isProvince) continue
-    if (!isProvince && !region) invalid('UNKNOWN_REGION', 'Kode atau nama kabupaten/kota tidak ditemukan pada master Sumatera Barat.', location)
-    const values: Values = Object.fromEntries(fields.map(({ field, index }) => [field.id, value(cells[index], field, `${location}, ${field.label}`, pes, percentColumns?.has(index))]))
+    if (!isProvince && !region) invalid('UNKNOWN_REGION', codedGrain ? `Isi kode BPS Sumatera Barat dengan ${geographicCodeWidths[codedGrain]} digit dalam format teks.` : 'Kode atau nama kabupaten/kota tidak ditemukan pada master Sumatera Barat.', location)
+    const values: Values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, pes)]))
     if (isProvince) {
       if (reported) invalid('DUPLICATE_PROVINCE', 'Baris rekap provinsi muncul lebih dari sekali.', location)
-      for (const { field, index } of reportedFields) values[field.id] = value(cells[index], field, `${location}, ${field.label}`, false, percentColumns?.has(index))
+      for (const { field, index } of reportedFields) values[field.id] = read(field, index, false)
       reported = values
       continue
     }
     if (seen.has(region!.code)) invalid('DUPLICATE_REGION', `Wilayah ${region!.name} muncul lebih dari sekali.`, location)
     seen.add(region!.code)
-    rows.push({ ...region!, values, source: location })
+    rows.push({ ...region!, values, source: location, ...(codedGrain && codedGrain !== 'sub_sls' && { level: codedGrain }) })
   }
-  if (!rows.length) invalid('EMPTY_DATA', isPerson ? 'Tidak ada baris petugas yang dapat dibaca.' : 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
+  if (!rows.length) invalid('EMPTY_DATA', isPerson || isRecord ? 'Tidak ada baris observasi yang dapat dibaca.' : codedGrain ? 'Tidak ada baris dengan kode BPS yang dapat dibaca.' : 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
   return applyFormulas(dataset, { rows, reported })
 }
 
 export function previewSource(file: InputFile, dataset: Dataset | undefined, mapping: UploadMapping) {
   const isIdentity = (header: string) => mapping.region ? header === normalize(mapping.region) :
     dataset?.grain === 'person' ? personHeaders.includes(personHeader(header)) :
+      dataset?.grain === 'sub_sls' ? subSlsHeaders.includes(header) :
       regionHeaders.includes(header) || personHeaders.includes(personHeader(header))
-  const parsed = source(file, mapping, headers => headers.some(isIdentity))
+  const pair = mapping.identityColumns?.map(normalize)
+  const parsed = source(file, mapping, headers => pair ? pair.every(header => headers.includes(header)) : headers.some(isIdentity))
   const rows = parsed.rows.filter(row => row.cells.some(cell => cell != null && cell !== ''))
   const columns = parsed.headers.map((label, index) => {
     const entries = rows.filter(row => row.cells[index] != null && row.cells[index] !== '')
@@ -348,7 +581,7 @@ export function previewSource(file: InputFile, dataset: Dataset | undefined, map
   return {
     columns, rows: rows.slice(0, 6).map(row => row.cells.map((cell, index): Value => row.percentColumns?.has(index) && typeof cell === 'number' ? `${Number((cell * 100).toFixed(2))}%` :
       typeof cell === 'string' ? cell.slice(0, 200) : typeof cell === 'number' && Number.isFinite(cell) ? cell : null)),
-    count: rows.length, identity: parsed.headers.find(isIdentity), sheet: parsed.sheet, headerRow: parsed.headerRow,
+    count: rows.length, identity: pair ? undefined : parsed.headers.find(isIdentity), sheet: parsed.sheet, headerRow: parsed.headerRow,
   }
 }
 
@@ -573,6 +806,10 @@ export function normalizeUpload(template: TemplateId, datasets: Dataset[], files
   }
   for (const [id, dataset] of Object.entries(data)) {
     if (template === 'susenas' && !dataset.reported) warnings.push({ code: 'NO_PROVINCE', message: `Rekap provinsi resmi ${id} belum tersedia.` })
+    if (template === 'assignment') {
+      const flagged = dataset.rows.filter(row => row.values.perlu_diperiksa === 1).length
+      if (flagged) warnings.push({ code: 'ASSIGNMENT_RECONCILIATION', message: `${flagged} Sub-SLS memiliki selisih validasi atau total status yang berbeda. Periksa tab Validasi setelah impor.` })
+    }
     const definition = datasets.find(item => item.id === id)
     const fields = definition ? activeFields(definition) : []
     for (const field of fields.filter(field => field.formula)) {

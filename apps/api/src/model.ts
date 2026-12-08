@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { HttpException } from '@nestjs/common'
-import { activeFields, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
+import { activeFields, type AssignmentDetails, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
 import type { Records } from './store'
 import { defaultSuperadminPolicy, type Account, type AccountPermissions, type Role, type SuperadminPolicy } from '../../../packages/contracts/accounts'
 
@@ -13,8 +13,10 @@ export type Dashboard = {
   draftRevision: number; activityRevision: number; accessRevision: number; activityStatus: 'active' | 'closed';
   closedAt: string | null; visibility: Visibility; activeRelease: string | null; snapshotIds: string[]; releaseIds: string[];
   mappings: Record<string, UploadMapping>; operators: string[]; grants: Grant[];
+  uploadProfile?: 'workbook' | 'auto' | 'separate';
   demoVersion?: number;
   archivedAt?: string | null;
+  trashedAt?: string | null;
 }
 export type Snapshot = Condition & { id: string; data: SnapshotData; collection?: CollectionReport[]; hash: string; demo: boolean; createdAt: string; revision: number; signature: string; grains?: Record<string, Dataset['grain']> }
 export type Release = Condition & { id: string; snapshotId: string; definition: Definition; createdAt: string; version: number }
@@ -23,6 +25,8 @@ export type ImportJob = Condition & {
   draftRevision: number; activityRevision: number; warnings: Notice[]; errors: Notice[]; createdAt: string;
   files: Record<string, string>; sources?: Record<string, string>; mappings: Record<string, UploadMapping>; data?: SnapshotData; collection?: CollectionReport[];
   reusedFiles?: Record<string, string>; baseSnapshotId?: string;
+  assignmentBatch?: { rows: AssignmentDetails['rows']; expectedRevision: number; summaryHash?: string };
+  assignmentDetailRows?: number;
   commitKey?: string; snapshotId?: string; appliedRelease?: string | null; claim?: string; lease?: number;
 }
 export type Proof = { jobId: string; userId: string; dashboardId: string; hash: string; expires: number; passwordVersion?: number }

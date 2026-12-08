@@ -31,15 +31,15 @@ Untuk membuat akun Developer pertama, jalankan perintah berikut dengan koneksi p
 npm run account -- sumbar developer developer@satker.example "Developer Satker"
 ```
 
-Developer mengelola pengguna dan role di satkernya melalui **Kelola pengguna**. Pengaturan **Izin Superadmin** menentukan apakah Superadmin dapat mengelola dashboard dan menambah akun Operator atau Pembaca. Akun Developer dibuat melalui CLI. Akun Admin, Operator, dan Pembaca yang sudah ada mempertahankan perannya.
+Developer mengelola pengguna dan role di satkernya melalui **Profil → Kelola pengguna** dan **Profil → Kelola peran**. Pengaturan **Izin Superadmin** menentukan apakah Superadmin dapat mengelola dashboard dan menambah akun Operator atau Pembaca. Akun Developer dibuat melalui CLI. Akun Admin, Operator, dan Pembaca yang sudah ada mempertahankan perannya.
 
 ## Alur publikasi
 
 1. Buka **Galeri template → Gunakan contoh**. Coba **Pratinjau** sebelum mengganti sumber.
-2. Buka **Perbarui data**, pilih tanggal dan jam kondisi WIB, lalu unggah slot yang diperlukan. Periksa total, peringatan, dan contoh baris. Masukkan kembali kata sandi akun untuk menerapkan.
-3. Buka **Terbitkan & akses**, pilih hak baca, dan terbitkan. Penanda data sintetis tetap muncul pada salinan contoh sampai data kegiatan menggantikan dataset. Dataset yang cocok dengan contoh bawaan ditahan pada pemeriksaan. Untuk simulasi alur publikasi, ubah setidaknya satu nilai status pada setiap dataset contoh sambil mempertahankan target yang diwajibkan.
+2. Draf baru membuka **Unggah data awal**. Pilih tanggal dan jam kondisi WIB, lalu unggah berkas untuk sumber yang diminta. Periksa total, peringatan, dan contoh baris. Masukkan kembali kata sandi akun untuk menerapkan.
+3. Buka **Desain → Komponen**. Seret komponen atau kolom ke kanvas, lalu pilih pegangan komponen untuk mengatur lebar dan isinya. Tombol panah juga bisa digunakan untuk mengubah urutan. Periksa **Pratinjau**, lalu pilih hak baca di **Terbitkan & akses**. Dataset yang masih cocok dengan contoh bawaan ditahan pada pemeriksaan. Untuk simulasi publikasi, ubah sedikitnya satu nilai status pada setiap dataset contoh dan pertahankan target yang diwajibkan.
 4. Lakukan pembaruan berikutnya dari **Perbarui data**. Laporan kondisi terbaru menggunakan tautan pembaca yang sama. Pengunggahan kondisi lama masuk riwayat. Untuk perubahan skema angka, tinjau dan terbitkan kembali draf setelah impor.
-5. Pembaca dapat memilih kondisi dan mengunduh laporan PNG. Jika rincian SLS tersedia dan diizinkan, pembaca bisa memperluas wilayah serta menyertakan rincian dalam ekspor. Laporan yang melebihi batas piksel dibagi menjadi ZIP berisi PNG bernomor.
+5. Pembaca dapat memilih kondisi dan mengunduh **Ringkasan PNG** atau **Rincian PDF**. Jika rincian SLS tersedia dan diizinkan, pembaca dapat membuka hierarki wilayah dan menyertakan rincian dalam PDF.
 
 ## Pemetaan awal dan angka kontrol
 
@@ -56,7 +56,7 @@ Developer mengelola pengguna dan role di satkernya melalui **Kelola pengguna**. 
 
 Pada layar lebar, tab **Editor** menampilkan pratinjau pembaca di sisi kanan dan mengikuti perubahan draf sebelum penyimpanan. Pada layar sempit, gunakan tombol **Pratinjau langsung**. Tab **Pratinjau** menampilkan draf tersimpan dengan ruang penuh.
 
-Di tab **Perbarui data**, pilih tiga berkas ringkasan sekaligus untuk deteksi otomatis. Berkas SLS dikenali dari kolom statusnya. Dua ekspor assignment bisa memiliki nama dan kolom serupa. UB dicocokkan ke target resmi per kabupaten/kota. Jika hasilnya ambigu, gunakan **Pilih per dataset** untuk memeriksa berkas atau menentukan pemetaan. Tanggal dan jam kondisi tetap diisi dari informasi sumber.
+Di **Unggah data awal** atau **Perbarui data**, pilih tiga berkas ringkasan sekaligus untuk deteksi otomatis. Berkas SLS dikenali dari kolom statusnya. Dua ekspor assignment bisa memiliki nama dan kolom serupa. UB dicocokkan ke target resmi per kabupaten/kota. Jika hasilnya ambigu, gunakan **Pilih per dataset** untuk memeriksa berkas atau menentukan pemetaan. Tanggal dan jam kondisi tetap diisi dari informasi sumber.
 
 | Bentuk sumber | Cara membacanya |
 |---|---|
@@ -69,13 +69,13 @@ Ekspor per penugasan, PDF, dan tangkapan layar memerlukan struktur sumber tersen
 
 ### Usulan konfigurasi dengan Gemini
 
-Isi `GEMINI_API_KEY` pada lingkungan API. Di **Studio → Perbarui data**, unggah CSV atau Excel (XLSX/XLS) untuk dianalisis dengan **Bantuan Gemini**. Jika memakai deteksi otomatis PES atau satu workbook Susenas–Seruti, gunakan **Pilih berkas per dataset**. Jika beberapa lembar Excel cocok, isi **Nama lembar** di **Pemetaan berkas**. Template baku mendapat saran pemetaan. Sumber yang belum dikonfigurasi pada dashboard **Susun sendiri** juga mendapat saran tipe kolom dan komponen.
+Isi `GEMINI_API_KEY` pada lingkungan API. Di **Studio → Atur sumber**, pilih contoh CSV atau Excel (XLSX/XLS) untuk dianalisis dengan **Bantuan Gemini**. Jika memakai deteksi otomatis PES atau satu workbook Susenas–Seruti, gunakan **Pilih berkas per dataset**. Jika beberapa lembar Excel cocok, isi **Nama lembar** di **Pemetaan berkas**. Template baku mendapat saran pemetaan. Sumber yang belum dikonfigurasi pada dashboard **Susun sendiri** juga mendapat saran tipe kolom dan komponen.
 
 Untuk progres petugas, gunakan satu baris per orang dan satu kolom identitas unik seperti `nama petugas` atau `kode petugas`. Sertakan kolom `Progres (%)` atau pasangan aktual dan target. Pada dashboard **Susun sendiri**, Gemini dapat menyarankan tabel dengan kelompok **100% atau lebih**, **50%–<100%**, **Di bawah 50%**, dan **Belum ada angka**. Susunan manual tersedia melalui **Editor → Kolom data** dan **Komponen**. Rilis yang memuat rincian per orang menggunakan hak baca undangan.
 
 ### Tabel sumber dan penggabungan
 
-Di **Studio → Perbarui data → Tabel sumber**, setiap berkas yang dipilih memiliki pratinjau sendiri. Pada dashboard **Susun sendiri**, **Edit kolom** mengatur kolom yang dipakai, judul di berkas, tipe, dan akses pembaca.
+Di **Studio → Atur sumber → Tabel sumber**, setiap berkas yang dipilih memiliki pratinjau sendiri. Pada dashboard **Susun sendiri**, **Edit kolom** mengatur kolom yang dipakai, judul di berkas, tipe, dan akses pembaca.
 
 Pilih **Hubungkan kolom**, klik kunci tabel utama dan tabel pasangan, lalu pilih kolom hasil. **Periksa penggabungan** menunjukkan jumlah baris yang cocok dan pratinjau. Semua baris utama dipertahankan, sedangkan kunci tabel pasangan harus unik. Hasil yang disimpan bisa dipakai sebagai dataset pada **Editor → Komponen** dan dihitung ulang saat unggahan berikutnya diperiksa. Untuk menerapkan perubahan ke kondisi terakhir, periksa ulang berkas tersimpan dari kondisi tersebut.
 
