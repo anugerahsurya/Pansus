@@ -236,9 +236,11 @@ function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: Revi
 
     const publicJoined = joinFields.filter(field => field.public)
     const firstNumeric = actualJoinedId ?? publicJoined.find(field => isNumericUnit(field.unit))?.id
+    const todayWib = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
     widgets.push({
-      id: 'catatan_periode_1', version: 1, type: 'text', title: 'Monitoring – Hari 1', dataset: joinedId, width: 'full',
-      description: 'Catatan periode pemantauan — Anda dapat mengubah judul dan isi teks ini secara bebas di menu Desain → Komponen.',
+      id: 'hari_kegiatan_1', version: 1, type: 'day_counter', title: 'Periode Monitoring', width: 'third',
+      dayCounter: { startDate: todayWib, prefix: 'Monitoring', unitLabel: 'Hari', startNumber: 1, mode: 'condition' },
+      description: 'Otomatis bertambah seiring pertambahan hari pelaksanaan.',
     })
     if (actualJoinedId && targetJoinedId) {
       const actualLabel = joinFields.find(f => f.id === actualJoinedId)?.label ?? 'Direview'

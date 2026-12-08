@@ -33,7 +33,7 @@ const bandKeys: ProgressBand[] = ['zero', 'low', 'medium', 'complete', 'unknown'
 const bandCounts = (): Record<ProgressBand, number> => ({ complete: 0, medium: 0, low: 0, zero: 0, unknown: 0 })
 
 export const widgetLabels: Record<Widget['type'], string> = {
-  progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', schedule: 'Kartu jadwal', link: 'Kartu tautan',
+  progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', day_counter: 'Kartu hari kegiatan', schedule: 'Kartu jadwal', link: 'Kartu tautan',
 }
 
 function HeroArt({ art }: { art?: Report['definition']['heroArt'] }) {
@@ -593,6 +593,20 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
     const dataset = definition.datasets.find(dataset => dataset.id === item.dataset)
     const resolve = (text?: string) => text ? interpolateTemplate(text, definition.datasets, report.data, dataset) : text
     if (item.type === 'text') return <article className="panel resource text-card"><span className="metric-icon"><FileText size={19} /></span><h3>{resolve(item.title)}</h3><p className="text-card-body">{resolve(item.description) || 'Tambahkan teks keterangan pada editor komponen.'}</p></article>
+    if (item.type === 'day_counter') {
+      const cfg = item.dayCounter ?? { startDate: report.condition.date, prefix: item.title || 'Monitoring', unitLabel: 'Hari', startNumber: 1, mode: 'condition' as const }
+      const todayWib = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
+      const refDate = cfg.mode === 'today' ? todayWib : report.condition.date
+      const diffDays = Math.round((Date.parse(`${refDate}T00:00:00Z`) - Date.parse(`${cfg.startDate}T00:00:00Z`)) / 86_400_000)
+      const dayNumber = diffDays >= 0 ? cfg.startNumber + diffDays : diffDays
+      const headline = diffDays >= 0 ? `${cfg.unitLabel} ${dayNumber}` : `H−${Math.abs(diffDays)}`
+      return <article className="panel metric day-counter-card">
+        <div className="metric-head"><div><span className="metric-label">{cfg.prefix}</span><h3>{resolve(item.title) || `${cfg.prefix} – ${headline}`}</h3></div><span className="metric-icon"><CalendarDays size={18} /></span></div>
+        <div className="metric-amount"><strong>{headline}</strong></div>
+        {item.description && <p className="text-card-body">{resolve(item.description)}</p>}
+        <div className="metric-foot"><span>Mulai {conditionDate(cfg.startDate)}</span><span className="comparison-reason">{cfg.mode === 'today' ? 'Otomatis sesuai kalender' : `Kondisi ${conditionDate(refDate)}`}</span></div>
+      </article>
+    }
     if (item.type === 'schedule') return <article className="panel resource"><span className="metric-icon"><CalendarDays size={19} /></span><h3>{resolve(item.title)}</h3><p className="text-card-body">{resolve(item.description) || definition.period}</p>{report.collection?.length ? <Collection reports={report.collection} print={print} /> : null}</article>
     if (item.type === 'link' && item.url) return <article className="panel resource"><span className="metric-icon"><ExternalLink size={19} /></span><h3>{resolve(item.title)}</h3><p className="text-card-body">{resolve(item.description)}</p>{print ? <p>{item.url}</p> : <a href={item.url} target="_blank" rel="noopener noreferrer">Buka tautan <ArrowUpRight size={15} /><span className="sr-only"> (tab baru)</span></a>}</article>
     if (!dataset) return null
@@ -622,7 +636,7 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
   </div>
   const groups: { kind: 'metric' | 'table' | 'other'; items: Widget[] }[] = []
   for (const item of definition.widgets) {
-    const topCard = metricTypes.has(item.type) || (item.type === 'text' && item.width !== 'full')
+    const topCard = metricTypes.has(item.type) || ((item.type === 'text' || item.type === 'day_counter') && item.width !== 'full')
     const kind = item.type === 'table' && (print || item.width === 'full') ? 'table' :
       topCard && groups.every(group => group.kind === 'metric') ? 'metric' : 'other'
     const last = groups.at(-1)

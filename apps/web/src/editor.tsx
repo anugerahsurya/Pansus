@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, BarChart3, Check, FileText, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BarChart3, CalendarClock, Check, FileText, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
 import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type CardFilterOp, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
@@ -37,7 +37,7 @@ const heroArtLabels: Record<(typeof heroArts)[number], string> = {
 const primaryWidgets = [
   { type: 'table', icon: Table2 }, { type: 'bars', icon: BarChart3 },
   { type: 'progress', icon: Target }, { type: 'kpi', icon: PanelTop },
-  { type: 'text', icon: FileText },
+  { type: 'day_counter', icon: CalendarClock }, { type: 'text', icon: FileText },
 ] as const
 
 type CanvasDrag = { kind: 'move'; id: string } | { kind: 'add'; type: Widget['type']; dataset: string; field?: string }
@@ -202,10 +202,13 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     const title = item.field && field ? field.label : item.type === 'table' ? (source.grain === 'person' ? 'Tabel petugas' : `Tabel ${source.label}`) : widgetLabels[item.type]
     const base = { id, title: title.slice(0, 100), type: item.type, version: 1 as const, width }
     let next: Widget
-    if (item.type === 'link' || item.type === 'schedule' || item.type === 'text') {
-      next = item.type === 'text'
-        ? { ...base, title: 'Monitoring – Hari 1', width: 'full', dataset: source.id, description: 'Catatan periode pelaksanaan — ubah judul dan teks ini secara bebas sesuai kebutuhan.' }
-        : { ...base, dataset: undefined }
+    if (item.type === 'link' || item.type === 'schedule' || item.type === 'text' || item.type === 'day_counter') {
+      const startDate = detail.preview?.condition.date ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
+      next = item.type === 'day_counter'
+        ? { ...base, title: 'Periode Monitoring', width: 'third', dataset: undefined, dayCounter: { startDate, prefix: 'Monitoring', unitLabel: 'Hari', startNumber: 1, mode: 'condition' }, description: '' }
+        : item.type === 'text'
+          ? { ...base, title: 'Catatan', width: 'full', dataset: source.id, description: '' }
+          : { ...base, dataset: undefined }
     } else {
       if (!field) return
       next = { ...base, dataset: source.id }
@@ -284,7 +287,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
   } : undefined
   function paletteButton(type: Widget['type'], label: string, icon: React.ReactNode, field?: string) {
     const publicFields = paletteFields(paletteDataset, type)
-    const needsFields = type !== 'link' && type !== 'schedule' && type !== 'text'
+    const needsFields = type !== 'link' && type !== 'schedule' && type !== 'text' && type !== 'day_counter'
     const disabled = atLimit || needsFields && !publicFields.length
     const item = { kind: 'add', type, dataset: paletteDataset.id, field } as const
     return <button key={field ?? type} type="button" className="button canvas-palette-button" disabled={disabled}
@@ -454,7 +457,7 @@ function FieldEditor({ field, allFields, dashboard, dataset, fixed, configurable
 
 function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; definition: Definition; rows?: number; onChange: (item: Widget) => void }) {
   const [pendingGroup, setPendingGroup] = useState<string>()
-  const dataWidget = widget.type !== 'schedule' && widget.type !== 'link' && widget.type !== 'text'
+  const dataWidget = widget.type !== 'schedule' && widget.type !== 'link' && widget.type !== 'text' && widget.type !== 'day_counter'
   const isCard = widget.type === 'kpi' || widget.type === 'progress'
   const dataset = definition.datasets.find(item => item.id === widget.dataset) ?? (widget.type === 'text' || widget.type === 'schedule' || widget.type === 'link' ? definition.datasets[0] : undefined)
   const available = dataset ? activeFields(dataset).filter(field => field.public && (widget.type === 'table' || widget.type === 'text' || widget.type === 'schedule' || widget.type === 'link' || isNumericUnit(field.unit))) : []
@@ -577,8 +580,26 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
         return <div className="form-columns" key={id}><label>{field?.label ?? id}<Select value={rule.op} options={opOptions} onChange={value => update({ op: value as Rule['op'] })} /></label>
           {['ratioOfSums', 'weightedMean', 'difference'].includes(rule.op) && <><label>Kolom nilai<Select value={rule.numerator ?? ''} options={[{ value: '', label: 'Pilih' }, ...choiceOptions]} onChange={value => update({ ...rule, numerator: value || undefined })} /></label><label>Kolom pembagi atau bobot<Select value={rule.denominator ?? ''} options={[{ value: '', label: 'Pilih' }, ...choiceOptions]} onChange={value => update({ ...rule, denominator: value || undefined })} /></label></>}</div>
       })}</div>}
+    {widget.type === 'day_counter' && (() => {
+      const cfg = widget.dayCounter ?? { startDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()), prefix: 'Monitoring', unitLabel: 'Hari', startNumber: 1, mode: 'condition' as const }
+      const setCfg = (patch: Partial<typeof cfg>) => onChange({ ...widget, dayCounter: { ...cfg, ...patch } })
+      return <div className="form-stack">
+        <div className="form-columns">
+          <label>Teks label bebas<input value={cfg.prefix} maxLength={80} placeholder="mis. Monitoring, Matching PES" onChange={event => setCfg({ prefix: event.target.value || 'Monitoring' })} /></label>
+          <label>Satuan hitungan<input value={cfg.unitLabel} maxLength={30} placeholder="Hari" onChange={event => setCfg({ unitLabel: event.target.value || 'Hari' })} /></label>
+        </div>
+        <div className="form-columns">
+          <label>Tanggal mulai (Hari 1)<input type="date" value={cfg.startDate} onChange={event => event.target.value && setCfg({ startDate: event.target.value })} /></label>
+          <label>Acuan pertambahan hari<Select value={cfg.mode} options={[
+            { value: 'condition', label: 'Tanggal kondisi data (naik saat update)' },
+            { value: 'today', label: 'Tanggal kalender hari ini (WIB)' },
+          ]} onChange={value => setCfg({ mode: value as 'condition' | 'today' })} /></label>
+        </div>
+        <p className="muted-text">Angka hari akan bertambah otomatis (Hari 1, Hari 2, Hari 3, dst.) seiring pertambahan hari dari tanggal mulai.</p>
+      </div>
+    })()}
     {widget.type === 'link' && <label>Alamat tautan (HTTPS/HTTP)<input type="url" value={widget.url ?? ''} onChange={event => onChange({ ...widget, url: event.target.value || undefined })} /></label>}
-    {['text', 'link', 'schedule', 'bars', 'donut'].includes(widget.type) && <div className="form-stack">
+    {['text', 'day_counter', 'link', 'schedule', 'bars', 'donut'].includes(widget.type) && <div className="form-stack">
       <label>{widget.type === 'text' ? 'Isi teks / penjelasan' : 'Keterangan'}<textarea value={widget.description ?? ''} maxLength={1000} placeholder={widget.type === 'text' ? 'Tulis penjelasan atau sisipkan data tabel, misalnya: Periode <kolom_1>[0] · Total <sum(kolom_2)>' : 'Keterangan tambahan (bisa menyisipkan <kolom>[0])'} onChange={event => onChange({ ...widget, description: event.target.value })} /></label>
       {available.length > 0 && <div className="formula-chips" aria-label="Sisipkan nilai kolom ke teks">
         <button type="button" className="formula-chip" onClick={() => appendDescription('<identitas>[0]')}>&lt;identitas&gt;[0]</button>

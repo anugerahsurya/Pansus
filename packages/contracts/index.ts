@@ -52,7 +52,7 @@ const datasetSchema = z.object({
   fields: z.array(fieldSchema).min(1).max(50), publicDetail: z.boolean().optional(), join: joinSchema.optional(),
   groupBy: groupBySchema.optional(),
 })
-const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'link', 'schedule'])
+const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'day_counter', 'link', 'schedule'])
 export const widgetWidths = ['quarter', 'third', 'half', 'two-thirds', 'full'] as const
 export const dashboardThemes = ['teal', 'blue', 'plum', 'economy', 'slate'] as const
 export const heroArts = ['none', 'geometric', 'economy', 'agriculture', 'population', 'statistics'] as const
@@ -64,6 +64,13 @@ const widgetSchema = z.object({
   aggregation: cardAggregationSchema.optional(),
   formula: z.string().trim().min(1).max(256).optional(),
   filter: cardFilterSchema.optional(),
+  dayCounter: z.object({
+    startDate: dateSchema,
+    prefix: z.string().trim().min(1).max(80).default('Monitoring'),
+    unitLabel: z.string().trim().min(1).max(30).default('Hari'),
+    startNumber: z.number().int().min(0).max(999).default(1),
+    mode: z.enum(['condition', 'today']).default('condition'),
+  }).optional(),
   url: z.url({ protocol: /^https?$/ }).max(500).optional(),
   provinceFooter: z.object({ enabled: z.boolean(), rules: z.record(idSchema, ruleSchema) }).optional(),
   progressGroup: z.object({ field: idSchema, target: idSchema.optional() }).optional(),
@@ -122,7 +129,7 @@ export const definitionSchema = z.object({
       if (!widget.url) issue(`Isi alamat tautan untuk ${widget.title}.`)
       continue
     }
-    if (widget.type === 'schedule' || widget.type === 'text') continue
+    if (widget.type === 'schedule' || widget.type === 'text' || widget.type === 'day_counter') continue
     const dataset = widget.dataset && datasets.get(widget.dataset)
     if (!dataset) { issue(`Pilih dataset untuk ${widget.title}.`); continue }
     const fields = new Map(activeFields(dataset).map(field => [field.id, field]))
