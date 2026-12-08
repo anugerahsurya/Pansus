@@ -226,6 +226,10 @@ function prepareSetup(draft: Definition, analysis: InitialAnalysis, review: Revi
 
     const publicJoined = joinFields.filter(field => field.public)
     const firstNumeric = actualJoinedId ?? publicJoined.find(field => isNumericUnit(field.unit))?.id
+    widgets.push({
+      id: 'catatan_periode_1', version: 1, type: 'text', title: 'Monitoring – Hari 1', dataset: joinedId, width: 'full',
+      description: 'Catatan periode pemantauan — Anda dapat mengubah judul dan isi teks ini secara bebas di menu Desain → Komponen.',
+    })
     if (actualJoinedId && targetJoinedId) {
       const actualLabel = joinFields.find(f => f.id === actualJoinedId)?.label ?? 'Direview'
       widgets.push({ id: 'kartu_progres_1', version: 1, type: 'progress', title: `Progres ${actualLabel}`, dataset: joinedId, width: 'third', field: actualJoinedId, target: targetJoinedId })

@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, BarChart3, Check, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BarChart3, Check, FileText, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
 import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
@@ -37,6 +37,7 @@ const heroArtLabels: Record<(typeof heroArts)[number], string> = {
 const primaryWidgets = [
   { type: 'table', icon: Table2 }, { type: 'bars', icon: BarChart3 },
   { type: 'progress', icon: Target }, { type: 'kpi', icon: PanelTop },
+  { type: 'text', icon: FileText },
 ] as const
 
 type CanvasDrag = { kind: 'move'; id: string } | { kind: 'add'; type: Widget['type']; dataset: string; field?: string }
@@ -202,7 +203,9 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     const base = { id, title: title.slice(0, 100), type: item.type, version: 1 as const, width }
     let next: Widget
     if (item.type === 'link' || item.type === 'schedule' || item.type === 'text') {
-      next = { ...base, dataset: item.type === 'text' ? source.id : undefined }
+      next = item.type === 'text'
+        ? { ...base, title: 'Monitoring – Hari 1', width: 'full', dataset: source.id, description: 'Catatan periode pelaksanaan — ubah judul dan teks ini secara bebas sesuai kebutuhan.' }
+        : { ...base, dataset: undefined }
     } else {
       if (!field) return
       next = { ...base, dataset: source.id }
@@ -375,7 +378,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
           <div className="canvas-field-list">{fieldPalette.map(field => paletteButton(isNumericUnit(field.unit) ? 'kpi' : 'table', field.label, <GripVertical size={14} aria-hidden="true" />, field.id))}</div>
         </details>}
         <details><summary>Komponen lain</summary>
-          <div className="canvas-palette-grid">{(['donut', 'text', 'schedule', 'link'] as const).map(type => paletteButton(type, widgetLabels[type], null))}</div>
+          <div className="canvas-palette-grid">{(['donut', 'schedule', 'link'] as const).map(type => paletteButton(type, widgetLabels[type], null))}</div>
         </details>
         {!fieldPalette.length && <button type="button" className="text-button" onClick={() => setSection('fields')}>Atur kolom data</button>}
         {atLimit && <p className="muted-text">Batas 24 komponen tercapai.</p>}
