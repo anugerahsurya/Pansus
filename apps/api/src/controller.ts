@@ -3,11 +3,12 @@ import { AnyFilesInterceptor } from '@nestjs/platform-express'
 import type { Request, Response } from 'express'
 import type {} from 'multer'
 import { z } from 'zod'
-import { idSchema, visibilitySchema, widgetWidths } from '../../../packages/contracts/index'
+import { dateSchema, idSchema, templateIds, timeSchema, visibilitySchema, widgetWidths } from '../../../packages/contracts/index'
 import { csvAnalysisStream, type CsvAnalysisEvent } from '../../../packages/contracts/csv-analysis'
 import { avatarCount, memberRoles } from '../../../packages/contracts/accounts'
 import { aggregate, sortRows } from '../../../packages/metrics/index'
 import { exampleFiles } from '../../../fixtures/synthetic/index'
+import { convertPdfToExcel } from '../../../packages/adapters/pdf'
 import type { InputFile } from '../../../packages/adapters/index'
 import { fail } from './model'
 import { mappingsSchema, Monitoring, slugSchema, templateCatalog, uploadSchema, type Credentials } from './monitoring'
@@ -121,6 +122,11 @@ export class ControllerRoutes {
     return { slug: result.slug }
   }
   @Get('admin/dashboards') studio(@Req() req: Request) { return this.app.studio(credentials(req)) }
+  @Get('admin/ai-settings') aiSettings(@Req() req: Request) { return this.app.aiSettings(credentials(req)) }
+  @Patch('admin/ai-settings') updateAiSettings(@Req() req: Request, @Body() body: unknown) {
+    const input = payload(z.object({ apiKey: z.string().max(256).nullable().optional() }), body)
+    return this.app.updateAiSettings(credentials(req), input.apiKey)
+  }
   @Get('admin/members') members(@Req() req: Request) { return this.app.members(credentials(req)) }
   @Post('admin/members') addMember(@Req() req: Request, @Body() body: unknown) {
     return this.app.createMember(credentials(req), payload(z.object({ name: personName, email: z.email().max(100).transform(email => email.toLowerCase()), role: memberRole, password: newPassword }), body))
@@ -134,10 +140,25 @@ export class ControllerRoutes {
     return this.app.updateSuperadminPolicy(credentials(req), input.policy, input.expected)
   }
   @Post('admin/dashboards') create(@Req() req: Request, @Body() body: unknown) {
-    const input = payload(z.object({ template: z.enum(['pes', 'susenas', 'custom']), title: z.string().trim().min(3).max(100).optional() }), body)
+    const input = payload(z.object({ template: z.enum(templateIds), title: z.string().trim().min(3).max(100).optional() }), body)
     return this.app.create(credentials(req), input.template, input.title)
   }
   @Get('admin/dashboards/:id') detail(@Req() req: Request, @Param('id') id: string) { return this.app.detail(credentials(req), id) }
+  @Patch('admin/dashboards/:id/trash') trash(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    const input = payload(z.object({ trashed: z.boolean(), expectedRevision: revision }), body)
+    return this.app.setTrashed(credentials(req), id, input.trashed, input.expectedRevision)
+  }
+  @Get('admin/dashboards/:id/assignment-details') assignmentDetails(@Req() req: Request, @Param('id') id: string) {
+    return this.app.assignmentDetails(credentials(req), id).then(details => ({ details }))
+  }
+  @Post('admin/dashboards/:id/assignment-details')
+  @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 4, fieldSize: 256, parts: 6 } }))
+  saveAssignmentDetails(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const input = payload(z.object({ date: dateSchema, time: timeSchema, password, expectedRevision: z.coerce.number().int().nonnegative() }), body)
+    const file = files?.[0]
+    if (file?.fieldname !== 'file') fail(422, 'FILE_REQUIRED', 'Pilih berkas CSV atau Excel untuk rincian assignment.')
+    return this.app.saveAssignmentDetails(credentials(req), id, { name: file.originalname.slice(0, 140), bytes: file.buffer }, input, req.ip ?? 'local')
+  }
   @Post('admin/dashboards/:id/ai-status') checkAi(@Req() req: Request, @Param('id') id: string) {
     return this.app.aiStatus(credentials(req), id)
   }
@@ -146,7 +167,14 @@ export class ControllerRoutes {
     return { preview, draftRevision }
   }
   @Patch('admin/dashboards/:id/draft') save(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
-    return this.app.saveDraft(credentials(req), id, payload(z.object({ definition: z.unknown(), expectedRevision: revision, mappings: mappingsSchema.optional() }), body))
+    return this.app.saveDraft(credentials(req), id, payload(z.object({ definition: z.unknown(), expectedRevision: revision, mappings: mappingsSchema.optional(), uploadProfile: z.enum(['workbook', 'auto', 'separate']).optional() }), body))
+  }
+  @Post('admin/dashboards/:id/initial-analysis')
+  @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 8, fields: 1, fieldSize: 10, parts: 10 } }))
+  initialAnalysis(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const { useAi } = payload(z.object({ useAi: z.enum(['true', 'false']) }), body)
+    if (files?.some(file => file.fieldname !== 'files')) fail(422, 'FILE_SLOTS', 'Pilih berkas untuk analisis awal.')
+    return this.app.initialAnalysis(credentials(req), id, (files ?? []).map(file => ({ name: file.originalname.slice(0, 140), bytes: file.buffer })), useAi === 'true')
   }
   @Post('admin/dashboards/:id/source-preview')
   @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 2, fieldSize: 25_000, parts: 4 } }))
@@ -233,6 +261,25 @@ export class ControllerRoutes {
     const input = payload(z.object({ dataset: idSchema, field: idSchema, formula: z.string().trim().min(1).max(256) }), body)
     return this.app.formula(credentials(req), id, input.dataset, input.field, input.formula)
   }
+  @Post('admin/convert-pdf')
+  @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 1, parts: 3 } }))
+  async convertPdf(@Req() req: Request, @UploadedFiles() files: Express.Multer.File[]) {
+    await this.app.store.read(db => this.app.requireUser(db, credentials(req)))
+    const file = files?.[0]
+    if (!file || !/\.pdf$/i.test(file.originalname)) fail(422, 'PDF_REQUIRED', 'Pilih satu berkas PDF untuk dikonversi ke Excel.')
+    try {
+      const converted = await convertPdfToExcel({ name: file.originalname.slice(0, 140), bytes: file.buffer })
+      return {
+        filename: converted.filename,
+        rows: converted.rows,
+        columns: converted.columns,
+        sheets: converted.sheets,
+        base64: Buffer.from(converted.bytes).toString('base64'),
+      }
+    } catch (error) {
+      fail(422, 'PDF_PARSE_FAILED', (error as Error).message || 'Tabel pada PDF tidak dapat dikonversi ke Excel.')
+    }
+  }
   @Post('admin/dashboards/:id/ai-drafts')
   @UseInterceptors(AnyFilesInterceptor({ limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5, fieldSize: 120, parts: 7 } }))
   async ai(@Req() req: Request, @Res() res: Response, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
@@ -270,8 +317,8 @@ export class ControllerRoutes {
     res.end()
   }
   @Post('dashboards/:id/exports') requestExport(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
-    const input = payload(z.object({ releaseId: z.uuid(), sort: z.record(idSchema, z.object({ field: z.string().max(40), reverse: z.boolean() })).optional(), includeDetail: z.boolean().default(false) }), body)
-    return this.exports.create(credentials(req), id, input.releaseId, input.sort, input.includeDetail)
+    const input = payload(z.object({ releaseId: z.uuid(), sort: z.record(idSchema, z.object({ field: z.string().max(40), reverse: z.boolean() })).optional(), includeDetail: z.boolean().default(false), format: z.enum(['png', 'pdf']).default('png'), summary: z.boolean().default(false) }), body)
+    return this.exports.create(credentials(req), id, input.releaseId, input.sort, input.includeDetail, input.format, input.summary && input.format === 'png')
   }
   @Get('jobs/:id') status(@Req() req: Request, @Param('id') id: string) { return this.exports.status(credentials(req), id) }
   @Get('exports/:id/download') async download(@Req() req: Request, @Param('id') id: string, @Res() res: Response) {

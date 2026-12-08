@@ -1,11 +1,24 @@
-import { useState, type FormEvent } from 'react'
-import { Link, Navigate } from 'react-router-dom'
-import { KeyRound, LogOut, UsersRound } from 'lucide-react'
-import { avatarCount, memberRoles, roleLabels, type Account, type MemberRole, type SuperadminPolicy } from '../../../packages/contracts/accounts'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { ArrowDown, ArrowUp, ChevronsUpDown, KeyRound, LogOut, ShieldCheck, Sparkles, UsersRound } from 'lucide-react'
+import { avatarCount, memberRoles, roleLabels, type Account, type MemberRole, type Role, type SuperadminPolicy } from '../../../packages/contracts/accounts'
 import { api } from './api'
 import { Avatar } from './avatar'
 import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
 import { Select } from './select'
+
+function RoleBadge({ role }: { role: Role }) {
+  return <span className="role-badge" data-role={role}>{roleLabels[role]}</span>
+}
+
+const memberColumns = [
+  { key: 'name', label: 'Nama' },
+  { key: 'email', label: 'Email' },
+  { key: 'role', label: 'Peran' },
+] as const
+type MemberColumn = typeof memberColumns[number]['key']
+const memberCollator = new Intl.Collator('id-ID', { sensitivity: 'base', numeric: true })
+const memberValue = (member: Account, key: MemberColumn) => key === 'role' ? roleLabels[member.role] : member[key]
 
 export function Profile() {
   const { user } = useAuth()
@@ -44,13 +57,18 @@ function ProfileForm({ user }: { user: Account }) {
   return <>
     <Breadcrumb parts={['Profil']} />
     <div className="page-heading"><div><h1>Profil</h1><p>Kelola identitas dan keamanan akun Pansus.</p></div>
-      <div className="actions">{user.permissions.users && <Link className="button" to="/pengguna"><UsersRound size={16} /> Kelola pengguna</Link>}
+      <div className="actions">{user.permissions.roles && <Link className="button" to="/pengguna?tab=peran"><ShieldCheck size={16} aria-hidden="true" /> Kelola peran</Link>}
+        {user.permissions.users && <Link className="button" to="/pengguna"><UsersRound size={16} /> Kelola pengguna</Link>}
         <button className="button" disabled={Boolean(working)} onClick={() => void run('session', async () => { await api('/auth/logout', 'POST'); setUser(null) })}><LogOut size={16} /> Keluar</button>
       </div></div>
     {notice('session')}
     <div className="studio-grid profile-grid">
       <section className="panel studio-panel">
-        <div className="profile-heading"><Avatar number={user.avatar} size={54} /><div><h2>{user.name}</h2><p>{roleLabels[user.role]} · {user.email}</p></div></div>
+        <div className="profile-heading"><Avatar number={user.avatar} size={54} /><div><h2>{user.name}</h2><p className="profile-identity"><RoleBadge role={user.role} />{user.email}</p></div></div>
+        {!user.permissions.users && (user.role === 'admin' || user.role === 'superadmin') &&
+          <p className="muted-text profile-permissions">{user.role === 'admin'
+            ? 'Admin satker mengelola dashboard. Pengguna dan peran dikelola oleh Developer.'
+            : 'Developer dapat mengaktifkan izin kelola pengguna untuk Superadmin.'}</p>}
         <form className="form-stack" onSubmit={event => {
           event.preventDefault()
           void run('profile', async () => { const next = await api<Account>('/auth/profile', 'PATCH', { name, avatar }); setUser(next); setName(next.name) }, 'Profil disimpan.')
@@ -80,25 +98,73 @@ function ProfileForm({ user }: { user: Account }) {
           <button className="button primary" disabled={Boolean(working)}>Perbarui kata sandi</button>
         </form>
       </section>
+      {user.permissions.dashboards && <GeminiSettingsCard />}
     </div>
   </>
+}
+
+type GeminiSettings = { configured: boolean; source: 'web' | 'env' | 'none'; masked: string | null; status: string; calls: number; lastModel?: string; lastUsedAt?: string }
+
+function GeminiSettingsCard() {
+  const [settings, setSettings] = useState<GeminiSettings>()
+  const [apiKey, setApiKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<{ error?: boolean; message: string }>()
+  useEffect(() => { api<GeminiSettings>('/admin/ai-settings').then(setSettings, () => {}) }, [])
+  async function save(nextKey: string | null) {
+    setBusy(true); setFeedback(undefined)
+    try {
+      const updated = await api<GeminiSettings>('/admin/ai-settings', 'PATCH', { apiKey: nextKey })
+      setSettings(updated); setApiKey('')
+      setFeedback({ message: nextKey ? 'Kunci API Gemini disimpan dan koneksi diperiksa.' : 'Kunci API khusus web dihapus.' })
+    } catch (failure) { setFeedback({ error: true, message: (failure as Error).message }) }
+    finally { setBusy(false) }
+  }
+  return <section className="panel studio-panel wide">
+    <div className="panel-heading"><Sparkles size={19} aria-hidden="true" /><div><h2>Integrasi & Pengelolaan API Gemini</h2><p>Kelola kunci API Gemini untuk analisis berkas Excel/CSV/PDF otomatis dan pantau penggunaannya.</p></div></div>
+    {feedback && <Alert tone={feedback.error ? 'error' : 'success'}>{feedback.message}</Alert>}
+    {settings && <div className="ai-settings-meta">
+      <div><small>Status koneksi</small><b>{settings.status === 'ready' ? 'Terhubung' : settings.configured ? 'Terkonfigurasi' : 'Belum dikonfigurasi'}</b></div>
+      <div><small>Sumber kunci</small><b>{settings.source === 'web' ? 'Pengaturan web' : settings.source === 'env' ? 'Variabel server (.env)' : 'Belum diatur'}</b></div>
+      <div><small>Kunci aktif</small><b>{settings.masked ?? '—'}</b></div>
+      <div><small>Total analisis</small><b>{settings.calls} kali{settings.lastModel ? ` · ${settings.lastModel}` : ''}</b></div>
+    </div>}
+    <form className="form-stack" onSubmit={event => { event.preventDefault(); if (apiKey.trim()) void save(apiKey.trim()) }}>
+      <label>Kunci API Gemini (Google AI Studio)<input type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="AIza..." maxLength={256} autoComplete="off" /></label>
+      <div className="actions">
+        <button type="submit" className="button primary" disabled={busy || !apiKey.trim()}>{busy ? 'Menyimpan…' : 'Simpan & uji koneksi'}</button>
+        {settings?.source === 'web' && <button type="button" className="button subtle" disabled={busy} onClick={() => void save(null)}>Hapus kunci web</button>}
+      </div>
+    </form>
+  </section>
 }
 
 export function Members() {
   const { user } = useAuth()
   if (user === undefined) return <Loading />
   if (!user) return <Navigate to="/masuk?lanjut=/pengguna" replace />
-  if (!user.permissions.users) return <Alert>Anda tidak punya izin mengelola pengguna.</Alert>
+  if (!user.permissions.users) return <div className="panel state-panel"><h1>Kelola pengguna</h1>
+    <p>Peran {roleLabels[user.role]} belum memiliki izin pengelolaan pengguna. Hubungi Developer satker untuk perubahan akun atau peran.</p>
+    <Link className="button" to="/profil">Kembali ke profil</Link>
+  </div>
   return <MemberDirectory user={user} />
 }
 
 function MemberDirectory({ user }: { user: Account }) {
+  const [query] = useSearchParams()
+  const manageRoles = user.permissions.roles && query.get('tab') === 'peran'
   const { data, error, loading, reload } = useData<{ members: Account[]; policy?: SuperadminPolicy }>('/admin/members')
   const [saving, setSaving] = useState(false)
   const [newRole, setNewRole] = useState<MemberRole>('reader')
   const [roleDrafts, setRoleDrafts] = useState<Record<string, MemberRole>>({})
+  const [sort, setSort] = useState<{ key: MemberColumn; descending: boolean }>({ key: 'name', descending: false })
   const [notice, setNotice] = useState<{ error?: boolean; message: string }>()
   const roles = memberRoles.filter(role => user.permissions.roles || role === 'reader' || role === 'operator')
+  const members = data?.members.toSorted((a, b) => {
+    const primary = memberCollator.compare(memberValue(a, sort.key), memberValue(b, sort.key))
+    return (sort.descending ? -primary : primary) ||
+      memberCollator.compare(a.name, b.name) || memberCollator.compare(a.email, b.email)
+  }) ?? []
   async function submit(action: () => Promise<unknown>, message: string) {
     setSaving(true)
     setNotice(undefined)
@@ -108,12 +174,16 @@ function MemberDirectory({ user }: { user: Account }) {
   }
   return <>
     <Breadcrumb parts={[{ label: 'Profil', to: '/profil' }, 'Kelola pengguna']} />
-    <div className="page-heading"><div><h1>Kelola pengguna</h1><p>Atur akun dan akses untuk satker Anda.</p></div></div>
+    <div className="page-heading"><div><h1>Pengguna &amp; peran</h1><p>Akun dan akses satker Anda.</p></div></div>
+    {user.permissions.roles && <nav className="workspace-tabs workspace-actions" aria-label="Pengaturan pengguna">
+      <Link className={`button ${manageRoles ? 'subtle' : 'primary'}`} aria-current={!manageRoles ? 'page' : undefined} to="/pengguna">Pengguna</Link>
+      <Link className={`button ${manageRoles ? 'primary' : 'subtle'}`} aria-current={manageRoles ? 'page' : undefined} to="/pengguna?tab=peran">Peran &amp; izin</Link>
+    </nav>}
     {error && <Alert>{error} <button className="text-button" onClick={reload}>Muat ulang</button></Alert>}
     {notice && <Alert tone={notice.error ? 'error' : 'success'}>{notice.message}</Alert>}
     {loading && !data && <Loading />}
     {data && <div className="studio-grid profile-grid">
-      <section className="panel studio-panel">
+      {!manageRoles && <section className="panel studio-panel">
         <div className="panel-heading"><h2>Tambah pengguna</h2></div>
         <form className="form-stack" onSubmit={event => {
           event.preventDefault()
@@ -127,8 +197,8 @@ function MemberDirectory({ user }: { user: Account }) {
           <label>Kata sandi awal<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
           <button className="button primary" disabled={saving || loading}>Tambah pengguna</button>
         </form>
-      </section>
-      {data.policy && <section className="panel studio-panel">
+      </section>}
+      {manageRoles && data.policy && <section className="panel studio-panel">
         <div className="panel-heading"><div><h2>Izin Superadmin</h2><p>Berlaku untuk semua akun Superadmin di satker ini.</p></div></div>
         <form className="form-stack" key={JSON.stringify(data.policy)} onSubmit={event => {
           event.preventDefault()
@@ -142,19 +212,31 @@ function MemberDirectory({ user }: { user: Account }) {
       </section>}
       <section className="panel studio-panel wide">
         <div className="panel-heading"><h2>Daftar pengguna</h2></div>
-        <div className="member-list">{[...data.members].sort((a, b) => a.name.localeCompare(b.name, 'id')).map(member => <div className="member-row" key={member.id}>
-          <Avatar number={member.avatar} size={36} />
-          <div><b>{member.name}</b><small>{member.email}</small></div>
-          {user.permissions.roles && member.role !== 'developer' ?
-            <form className="member-role" key={member.role} onSubmit={event => {
-              event.preventDefault()
-              const role = new FormData(event.currentTarget).get('role') as MemberRole
-              if (role !== member.role) void submit(() => api(`/admin/members/${member.id}/role`, 'PATCH', { role, expectedRole: member.role }), 'Role pengguna diperbarui.')
-            }}>
-              <Select name="role" ariaLabel={`Role ${member.name}`} value={roleDrafts[member.id] ?? member.role} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setRoleDrafts(current => ({ ...current, [member.id]: value as MemberRole }))} />
-              <button className="button" disabled={saving || loading}>Simpan role</button>
-            </form> : <span>{roleLabels[member.role]}</span>}
-        </div>)}</div>
+        {members.length ? <div className="table-scroll member-table" role="region" aria-label="Tabel pengguna" tabIndex={0}>
+          <table><thead><tr>{memberColumns.map(({ key, label }) => {
+            const active = sort.key === key
+            const Icon = active ? sort.descending ? ArrowDown : ArrowUp : ChevronsUpDown
+            return <th key={key} scope="col" aria-sort={active ? sort.descending ? 'descending' : 'ascending' : undefined}>
+              <button type="button" onClick={() => setSort(current => ({ key, descending: current.key === key && !current.descending }))}>
+                {label} <Icon size={14} aria-hidden="true" />
+              </button>
+            </th>
+          })}{manageRoles && <th scope="col">Tindakan</th>}</tr></thead>
+          <tbody>{members.map(member => <tr key={member.id}>
+            <th scope="row"><span className="member-name"><Avatar number={member.avatar} size={28} /><span>{member.name}</span></span></th>
+            <td className="member-email">{member.email}</td>
+            <td><RoleBadge role={member.role} /></td>
+            {manageRoles && <td>{member.role !== 'developer' ?
+              <form className="member-role" key={member.role} onSubmit={event => {
+                event.preventDefault()
+                const role = new FormData(event.currentTarget).get('role') as MemberRole
+                if (role !== member.role) void submit(() => api(`/admin/members/${member.id}/role`, 'PATCH', { role, expectedRole: member.role }), 'Peran pengguna diperbarui.')
+              }}>
+                <Select name="role" ariaLabel={`Peran ${member.name}`} value={roleDrafts[member.id] ?? member.role} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setRoleDrafts(current => ({ ...current, [member.id]: value as MemberRole }))} />
+                <button className="button compact-btn" disabled={saving || loading}>Simpan role</button>
+              </form> : '—'}</td>}
+          </tr>)}</tbody></table>
+        </div> : <p className="empty-inline">Belum ada pengguna.</p>}
       </section>
     </div>}
   </>

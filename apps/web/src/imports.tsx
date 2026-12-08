@@ -1,17 +1,17 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { ArrowDown, Eye, FileSpreadsheet, Globe, Info, Plus, Settings, Settings2, Sparkles } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { ArrowRight, Eye, Info, Plus, Settings2, Sparkles, Wifi } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
 import type { Dataset, Definition, UploadMapping, Widget } from '../../../packages/contracts/index'
 import { analysisFormat, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
 import { formatDateTime } from '../../../packages/contracts/datetime'
 import { widgetLabels } from '../../../packages/widgets/index'
-import { ApiError, api, conditionDate, currentWib, fmt, requestCsvAnalysis, type CsvSuggestion, type DashboardDetail, type ImportJob } from './api'
+import { ApiError, api, conditionDate, currentWib, fmt, pct, requestCsvAnalysis, type CsvSuggestion, type DashboardDetail, type ImportJob } from './api'
 import { Alert } from './common'
-import { DraftPreview } from './preview'
 import { Select } from './select'
 import { SourceWorkbench } from './source-workbench'
+import { InitialSetup, type InitialSetupPreview } from './initial-setup'
 
-const tabularFormats = '.csv,.tsv,.xlsx,.xls,.json'
+const tabularFormats = '.csv,.tsv,.xlsx,.xls,.json,.pdf'
 const csvUnits = { count: 'Hitungan', number: 'Angka', percent: 'Persen', category: 'Kategori', datetime: 'Tanggal & jam' }
 const geminiLabels: Record<GeminiStatus, string> = { unconfigured: 'Belum dikonfigurasi', configured: 'Belum dicek', ready: 'Terhubung', unavailable: 'Koneksi bermasalah' }
 const analysisStages: Record<CsvAnalysisStage, { percent: number; message: string }> = {
@@ -20,6 +20,24 @@ const analysisStages: Record<CsvAnalysisStage, { percent: number; message: strin
   validating: { percent: 85, message: 'Memeriksa usulan dengan data sumber…' },
 }
 type CsvProgress = { label: string; percent: number; message: string }
+
+function ImportErrors({ errors }: { errors: ImportJob['errors'] }) {
+  const groups = new Map<string, ImportJob['errors']>()
+  for (const issue of errors) {
+    const source = issue.location?.split(/, baris |\[\d+\]/u, 1)[0] || 'Unggahan'
+    const issues = groups.get(source) ?? []
+    issues.push(issue)
+    groups.set(source, issues)
+  }
+  return <div className="form-stack" role="alert" aria-label="Kesalahan pemeriksaan">
+    {[...groups].map(([source, issues]) => <section className="notice" key={source}>
+      <div><h3>{source}</h3><ul>{issues.map((item, index) => {
+        const position = item.location?.slice(source.length).replace(/^,\s*/u, '')
+        return <li key={index}>{position && <b>{position} · </b>}{item.message}</li>
+      })}</ul></div>
+    </section>)}
+  </div>
+}
 
 function CsvAnalysisDialog({ progress, open, onClose }: { progress: CsvProgress; open: boolean; onClose: () => void }) {
   const element = useRef<HTMLDialogElement>(null)
@@ -46,12 +64,15 @@ function CsvAnalysisDialog({ progress, open, onClose }: { progress: CsvProgress;
   </dialog>
 }
 
-export function UploadPanel({ detail, onUpdate, draftPending }: { detail: DashboardDetail; onUpdate: () => void; draftPending: boolean }) {
+export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, onInitialPreview }: {
+  setup: boolean; dataLabel: string; detail: DashboardDetail; onUpdate: () => void; draftPending: boolean;
+  onInitialPreview: (preview: InitialSetupPreview) => void;
+}) {
   const [query, setQuery] = useSearchParams()
   const [date, setDate] = useState(() => currentWib()[0])
   const [time, setTime] = useState(() => currentWib()[1])
-  const [workbook, setWorkbook] = useState(detail.template === 'susenas')
-  const [auto, setAuto] = useState(detail.template === 'pes')
+  const [workbook, setWorkbook] = useState(detail.uploadProfile ? detail.uploadProfile === 'workbook' : detail.template === 'susenas')
+  const [auto, setAuto] = useState(detail.uploadProfile ? detail.uploadProfile === 'auto' : detail.template === 'pes')
   const [batch, setBatch] = useState<File[]>([])
   const [files, setFiles] = useState<Record<string, File | undefined>>({})
   const [inputRevision, setInputRevision] = useState(0)
@@ -69,35 +90,50 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
   const [aiError, setAiError] = useState('')
   const [suggestion, setSuggestion] = useState<{ slot: string; result: CsvSuggestion }>()
   const [applied, setApplied] = useState<{ slot: string; designed: boolean }>()
+  const [convertingPdf, setConvertingPdf] = useState<string>()
+  const [convertedDownloads, setConvertedDownloads] = useState<Record<string, { url: string; filename: string; rows: number; sheets: string[] }>>({})
   const [addingSource, setAddingSource] = useState(false)
+  const [useDefaultSource, setUseDefaultSource] = useState(false)
+  const uploadFormId = useId()
   const [sourceError, setSourceError] = useState('')
   const [idempotency] = useState(() => crypto.randomUUID())
   const closed = detail.activityStatus === 'closed'
   const custom = detail.template === 'custom'
+  const assignment = detail.template === 'assignment'
   const physical = detail.draft.datasets.filter(dataset => !dataset.join)
   const slots = workbook ? [{ id: 'workbook', label: 'Workbook Susenas–Seruti', fields: [] }] : [
     ...physical, ...(detail.template === 'pes' ? [{ id: 'sls_detail', label: 'Rincian SSLS (opsional)', fields: [] }] : []),
   ]
-  const jobId = query.get('tab') === 'data' ? query.get('job') : null
-  const job = selectedJob?.id === jobId ? selectedJob : undefined
+  const [needsRecheck, setNeedsRecheck] = useState(false)
+  const comparison = useRef(0)
+  const jobId = query.get('job')
+  const job = selectedJob?.id === jobId && selectedJob.dashboardId === detail.id ? selectedJob : undefined
+  const staleRevision = job?.status === 'ready' && (job.draftRevision !== detail.draftRevision || job.activityRevision !== detail.activityRevision)
   const processing = job?.status === 'uploaded' || job?.status === 'validating'
   const suggesting = Boolean(analysis && analysis.percent < 100)
   const aiSlots = auto || workbook ? [] : slots.flatMap(slot => {
-    const format = slot.id === 'sls_detail' ? undefined : analysisFormat(files[slot.id]?.name ?? '')
+    const format = slot.id === 'sls_detail' || mappings[slot.id]?.identityColumns ? undefined : analysisFormat(files[slot.id]?.name ?? '')
     return format ? [{ ...slot, format }] : []
   })
   const health = detail.aiAvailable ? aiStatus ?? (detail.aiHealth === 'unconfigured' ? undefined : detail.aiHealth) ?? 'configured' : 'unconfigured'
   const aiEnabled = detail.aiAvailable && health !== 'unconfigured'
   const analysisHint = !aiEnabled ? 'Gemini belum tersedia di server ini. Pemetaan manual tetap bisa digunakan.' :
     auto || workbook ? 'Untuk menganalisis CSV atau Excel dengan Gemini, pilih satu berkas per dataset.' :
-    aiSlots.length ? 'Gemini menyusun pemetaan kolom, kartu ringkasan, grafik, dan tabel pratinjau otomatis dari struktur berkas Anda (wilayah maupun individu).' :
-    'Pilih berkas CSV atau Excel (XLSX/XLS) pada Langkah 1 di atas untuk mengaktifkan analisis Gemini.'
+    aiSlots.length ? 'Gemini menyarankan pemetaan dan komponen dari berkas contoh.' :
+    'Pilih berkas contoh CSV atau Excel untuk dianalisis.'
+  const profile = workbook ? 'workbook' : auto ? 'auto' : 'separate'
+  const defaultProfile = detail.template === 'susenas' ? 'workbook' : detail.template === 'pes' ? 'auto' : 'separate'
+  const savedProfile = detail.uploadProfile ?? defaultProfile
+  const profilePending = profile !== savedProfile || JSON.stringify(mappings) !== JSON.stringify(detail.mappings)
   const savedInputs = detail.savedInputs
   const matchingInputs = savedInputs?.date === date && savedInputs.time === time ? savedInputs : undefined
   const updatedFiles = slots.some(slot => files[slot.id])
   const missingFiles = slots.some(slot => slot.id !== 'sls_detail' && !files[slot.id] && !matchingInputs?.files[slot.id])
   const usesSaved = slots.some(slot => !files[slot.id] && matchingInputs?.files[slot.id])
   const canReapply = matchingInputs?.schemaChanged && !missingFiles
+  const checkingFiles = processing && (!assignment || !error)
+  const selectionReady = assignment ? batch.length >= 1 && batch.length <= 2
+    : auto ? batch.length === 3 : !missingFiles && (updatedFiles || canReapply)
   const tableSources = auto ? [
     ...batch.map((file, index) => ({ id: `auto_${index + 1}`, label: `Ekspor PES ${index + 1}`, file })),
     ...(files.sls_detail ? [{ id: 'sls_detail', label: 'Rincian SSLS', file: files.sls_detail }] : []),
@@ -123,11 +159,17 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
   }, [detail.draft.datasets, detail.mappings])
 
   useEffect(() => {
-    if (!jobId) return
+    if (setup || !jobId || selectedJob?.id === jobId) return
     let current = true
-    api<ImportJob>(`/admin/imports/${jobId}/preview`).then(value => { if (current) setJob(value) }, failure => { if (current) setError(failure.message) })
+    api<ImportJob>(`/admin/imports/${jobId}/preview`).then(value => {
+      if (!current) return
+      if (value.dashboardId !== detail.id) { setError('Unggahan ini berasal dari dashboard lain.'); return }
+      setJob(value)
+      setDate(value.date)
+      setTime(value.time)
+    }, failure => { if (current) setError(failure.message) })
     return () => { current = false }
-  }, [jobId])
+  }, [jobId, detail.id, setup])
   useEffect(() => {
     if (!jobId || !processing) return
     let current = true
@@ -138,6 +180,16 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
     }, failure => { if (current) setError(failure.message) }), 850)
     return () => { current = false; window.clearTimeout(timer) }
   }, [job, jobId, processing])
+
+  function invalidateCheck() {
+    comparison.current++
+    if (!jobId) return
+    setNeedsRecheck(job?.status !== 'published')
+    setJob(undefined)
+    setQuery({ tab: setup ? 'sources' : 'data' }, { replace: true })
+    setError('')
+    setSuccess('')
+  }
 
   async function addSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -166,17 +218,46 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
     setBusy(true)
     try {
       await api(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition, expectedRevision: detail.draftRevision, mappings: nextMappings })
+      invalidateCheck()
       if (nextMappings) setMappings(current => ({ ...current, ...nextMappings }))
       setSuggestion(undefined)
       onUpdate()
     } finally { setBusy(false) }
   }
 
-  function setMapping(slot: string, key: keyof Omit<UploadMapping, 'columns'>, value: string) {
+  async function applyInitialSetup(definition: Definition, nextMappings: Record<string, UploadMapping>, selected: File[], expectedRevision: number) {
+    setBusy(true)
+    try {
+      await api(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition, expectedRevision, mappings: nextMappings })
+      invalidateCheck()
+      setFiles(Object.fromEntries(definition.datasets.map((source, index) => [source.id, selected[index]])))
+      setMappings(nextMappings)
+      setInputRevision(current => current + 1)
+      onUpdate()
+    } finally { setBusy(false) }
+  }
+
+  async function saveProfile() {
+    setBusy(true); setSourceError('')
+    try {
+      const sourceIds = new Set([...physical.map(item => item.id), ...slots.map(item => item.id)])
+      await api(`/admin/dashboards/${detail.id}/draft`, 'PATCH', {
+        definition: detail.draft, expectedRevision: detail.draftRevision, uploadProfile: profile,
+        mappings: Object.fromEntries(Object.entries(mappings).filter(([slot]) => sourceIds.has(slot))),
+      })
+      invalidateCheck()
+      onUpdate()
+    } catch (failure) { setSourceError((failure as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  function setMapping(slot: string, key: keyof Omit<UploadMapping, 'columns' | 'identityColumns' | 'repair'>, value: string) {
+    invalidateCheck()
     const parsed = value.trim() ? key === 'headerRow' || key === 'stopRow' ? Number(value) : value : undefined
     setMappings(current => ({ ...current, [slot]: { ...current[slot], [key]: parsed } }))
   }
   function setColumn(slot: string, key: string, value: string) {
+    invalidateCheck()
     setMappings(current => {
       const columns = { ...current[slot]?.columns }
       if (value.trim()) columns[key] = value
@@ -243,24 +324,56 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
       } else if (result.expectedRevision !== detail.draftRevision) {
         throw new Error('Draf sudah berubah. Minta saran ulang untuk konfigurasi terbaru.')
       }
+      invalidateCheck()
       setMappings(current => ({ ...current, [slot]: result.mapping }))
       setApplied({ slot, designed: Boolean(result.definition) })
       setSuggestion(undefined)
     } catch (failure) { setAiError((failure as Error).message) }
     finally { setBusy(false) }
   }
-  async function preview(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+  async function handleSlotFile(slotId: string, picked: File | undefined) {
+    invalidateCheck()
+    if (suggestion?.slot === slotId) setSuggestion(undefined)
+    setApplied(undefined); setAiError(''); setError('')
+    if (!picked) { setFiles(current => ({ ...current, [slotId]: undefined })); return }
+    if (!/\.pdf$/i.test(picked.name)) {
+      setFiles(current => ({ ...current, [slotId]: picked }))
+      return
+    }
+    setConvertingPdf(slotId)
+    try {
+      const body = new FormData()
+      body.append('file', picked)
+      const res = await api<{ filename: string; rows: number; columns: string[]; sheets: string[]; base64: string }>('/admin/convert-pdf', 'POST', body)
+      const binary = Uint8Array.from(atob(res.base64), ch => ch.charCodeAt(0))
+      const excelFile = new File([binary], res.filename, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      const url = URL.createObjectURL(excelFile)
+      setFiles(current => ({ ...current, [slotId]: excelFile }))
+      setConvertedDownloads(current => {
+        if (current[slotId]) URL.revokeObjectURL(current[slotId].url)
+        return { ...current, [slotId]: { url, filename: res.filename, rows: res.rows, sheets: res.sheets } }
+      })
+    } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setConvertingPdf(undefined)
+    }
+  }
+  async function previewUpload(selectedBatch = batch) {
+    const check = comparison.current
+    setBusy(true); setError(''); setSuccess('')
     const body = new FormData()
     body.append('date', date); body.append('time', time); body.append('mappings', JSON.stringify(auto ? {} : mappings))
     if (usesSaved && matchingInputs) body.append('reuseSnapshot', matchingInputs.snapshotId)
-    if (auto) batch.forEach((file, index) => body.append(`auto_${index + 1}`, file))
+    if (assignment || auto) selectedBatch.forEach((file, index) => body.append(`${assignment ? 'assignment_auto' : 'auto'}_${index + 1}`, file))
     for (const slot of slots) {
       const file = files[slot.id]
       if (file && (!auto || slot.id === 'sls_detail')) body.append(slot.id, file)
     }
     try {
       const result = await api<ImportJob>(`/admin/dashboards/${detail.id}/imports`, 'POST', body)
+      if (comparison.current !== check) return
+      setNeedsRecheck(false)
       setJob(result)
       setQuery({ tab: 'data', job: result.id }, { replace: true })
       onUpdate()
@@ -269,14 +382,16 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
   }
   async function commit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!job) return
+    if (!job || staleRevision || busy || draftPending || (job.date !== date || job.time !== time)) return
     setBusy(true); setError(''); setSuccess('')
     const fields = new FormData(event.currentTarget)
     try {
       const { proof } = await api<{ proof: string }>('/auth/confirm', 'POST', { jobId: job.id, password: fields.get('password') })
       const result = await api<{ snapshotId: string; releaseId: string | null }>(`/admin/imports/${job.id}/commit`, 'POST', { proof, hash: job.hash, idempotencyKey: idempotency, reason: fields.get('reason') || undefined })
       setJob({ ...job, status: 'published' })
-      setSuccess(!result.releaseId ? 'Data tersimpan pada draf. Tinjau sebagai pembaca, lalu terbitkan.' :
+      setSuccess(job.assignmentDetailRows && !job.files.assignment ? 'Rincian assignment (UB) tersimpan.' :
+        job.assignmentDetailRows && result.releaseId ? 'Ringkasan Sub-SLS dan rincian assignment (UB) sudah diterapkan.' :
+        !result.releaseId ? 'Data tersimpan pada draf. Tinjau sebagai pembaca, lalu terbitkan.' :
         result.releaseId === detail.activeRelease ? 'Data tersimpan. Tinjau hasilnya di pratinjau Studio.' :
           'Pembaruan tersimpan. Periksa kondisi data pada tautan pembaca.')
       setFiles({})
@@ -292,66 +407,126 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
     counts[label] = (counts[label] ?? 0) + 1
     return counts
   }, {}))
-  const hasRealPreview = Boolean(detail.preview && !detail.preview.demo)
-  return <div className="studio-grid">
+  const requiredFiles = auto ? 3 : slots.filter(slot => slot.id !== 'sls_detail').length
+  const readyFiles = auto ? Math.min(batch.length, 3) : slots.filter(slot => slot.id !== 'sls_detail' && (files[slot.id] || matchingInputs?.files[slot.id])).length
+  const hasSuggestion = suggesting || aiError || suggestion || applied
+  const initialUpload = dataLabel === 'Unggah data awal'
+  const canAnalyzeInitial = initialUpload && custom && detail.canManage && !closed
+  const starterSource = physical[0]
+  const placeholder = canAnalyzeInitial && detail.draft.datasets.length === 1 &&
+    starterSource?.id === 'wilayah' && starterSource.label === 'Wilayah' && starterSource.grain === 'district' &&
+    starterSource.fields.length === 2 && starterSource.fields.every(field => ['target', 'selesai'].includes(field.id) && field.unit === 'count') &&
+    !detail.mappings.wilayah
+  const waitingForFiles = !setup && placeholder && !updatedFiles && !jobId
+  const showUploadForm = !waitingForFiles || useDefaultSource
+  return <div className="studio-grid import-layout">
     <section className="panel studio-panel">
-      <div className="panel-heading"><div><h2>Perbarui data</h2><p>Ikuti tiga langkah berurutan: pilih berkas, susun struktur dengan Gemini atau manual, lalu periksa dan konfirmasi agar data langsung tampil di pratinjau.</p></div></div>
-      {closed && <Alert tone="info">Kegiatan selesai{detail.closedAt && ` pada ${new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeZone: 'Asia/Jakarta' }).format(new Date(detail.closedAt))}`}. Hubungi admin untuk membuka kembali.</Alert>}
-      {custom && <section className="upload-sources form-stack" aria-label="Sumber data">
+      <div className="panel-heading import-heading">
+        <div><h2>{setup ? 'Atur sumber data' : dataLabel}</h2></div>
+        {!setup && showUploadForm && <span className="pill">{assignment ? '1–2 berkas' : requiredFiles + ' berkas wajib'}</span>}
+      </div>
+      {closed && <Alert tone="info">Kegiatan selesai. Hubungi pengelola untuk membuka kembali.</Alert>}
+      {!setup && canAnalyzeInitial &&
+        <InitialSetup detail={detail} locked={busy || processing || draftPending} accept={tabularFormats} apply={applyInitialSetup}
+          primary={waitingForFiles && !useDefaultSource} onPreview={onInitialPreview} />}
+      {waitingForFiles && <button type="button" className="button subtle default-source-option" aria-controls={uploadFormId}
+        aria-expanded={useDefaultSource} onClick={() => setUseDefaultSource(current => !current)}>
+        {useDefaultSource ? 'Sembunyikan format Wilayah bawaan' : 'Pakai format Wilayah bawaan'}
+      </button>}
+      {setup && custom && <section className="upload-sources form-stack" aria-label="Sumber data">
         <div className="editor-fields-heading">
-          <div><h3>{slots.length} sumber data</h3><p className="muted-text">Sediakan satu berkas per sumber untuk kondisi baru.</p></div>
-          {detail.canManage && <button type="button" className="button" aria-expanded={addingSource} disabled={closed || busy || suggesting || processing || draftPending || detail.draft.datasets.length >= 8} onClick={() => { setAddingSource(!addingSource); setSourceError('') }}><Plus size={16} /> Tambah sumber data</button>}
+          <h3>{requiredFiles} sumber data</h3>
+          {detail.canManage && <button type="button" className="button primary" aria-expanded={addingSource} disabled={closed || busy || suggesting || processing || draftPending || detail.draft.datasets.length >= 8} onClick={() => { setAddingSource(!addingSource); setSourceError('') }}><Plus size={16} /> Tambah sumber data</button>}
         </div>
+        {placeholder && <div className="actions"><Link className="button primary" to="?tab=data">
+          Pilih beberapa berkas untuk unggah awal <ArrowRight size={16} aria-hidden="true" />
+        </Link></div>}
         {detail.canManage && detail.draft.datasets.length >= 8 && <p className="muted-text">Batas delapan sumber dan tabel hasil per dashboard tercapai.</p>}
         {addingSource && <form className="form-stack" onSubmit={addSource}>
           <label>Nama sumber baru<input name="sourceName" type="text" required maxLength={100} placeholder="Misalnya Progres pencacahan" autoFocus /></label>
           <button className="button primary" disabled={closed || busy || suggesting || processing || draftPending}>Simpan sumber</button>
         </form>}
-        {sourceError && <Alert>{sourceError}</Alert>}
       </section>}
-      <form className="form-stack" onSubmit={preview}>
-        <fieldset key={inputRevision} disabled={closed || busy || suggesting} className="form-stack bare-fieldset">
-          <div className="upload-step form-stack">
-            <div className="step-heading"><span className="step-badge">1</span><div><h3>Pilih waktu kondisi & berkas</h3><p className="muted-text">Tentukan tanggal/jam data dan pilih berkas CSV, TSV, Excel, atau JSON.</p></div></div>
-            <div className="form-columns"><label>Tanggal kondisi<input type="date" required value={date} onChange={event => setDate(event.target.value)} /></label><label>Jam kondisi (WIB)<input type="time" required value={time} onChange={event => setTime(event.target.value)} /></label></div>
-            {savedInputs && !matchingInputs && <button type="button" className="button subtle" onClick={() => { setDate(savedInputs.date); setTime(savedInputs.time) }}>Pakai kondisi terakhir · {conditionDate(savedInputs.date)} · {savedInputs.time} WIB</button>}
-            {matchingInputs && <p className="muted-text">{canReapply ? 'Periksa ulang berkas tersimpan untuk menerapkan perubahan kolom atau penggabungan pada kondisi ini.' : 'Berkas tersimpan dapat digunakan kembali pada kondisi ini. Pilih berkas baru untuk sumber yang ingin ditambah atau diganti.'}</p>}
-            {detail.template === 'susenas' && <label>Profil sumber<Select value={workbook ? 'workbook' : 'separate'} options={[{ value: 'workbook', label: 'Satu workbook Susenas dan Seruti' }, { value: 'separate', label: 'Berkas terpisah per dataset' }]} onChange={value => { setWorkbook(value === 'workbook'); setSuggestion(undefined) }} /></label>}
-            {detail.template === 'pes' && <label>Cara memilih berkas<Select value={auto ? 'auto' : 'manual'} options={[{ value: 'auto', label: 'Deteksi otomatis' }, { value: 'manual', label: `Pilih per dataset${detail.aiAvailable ? ' (manual atau Gemini)' : ''}` }]} onChange={value => { setAuto(value === 'auto'); setSuggestion(undefined) }} /></label>}
-            {auto && <div className="form-stack">
-              <label className="file-slot">
-                <FileSpreadsheet size={20} aria-hidden="true" /><span><b>Tiga ekspor progres PES</b><small>Pilih ringkasan SLS dan dua ekspor assignment sekaligus. Urutan bebas. CSV, TSV, Excel, atau JSON.</small></span>
-                <input aria-label="Tiga ekspor progres PES" aria-describedby="batch-selection" type="file" multiple accept={tabularFormats} onChange={event => setBatch(Array.from(event.target.files ?? []))} />
-              </label>
-              <div id="batch-selection" className="selection-summary" aria-live="polite">{batch.length}/3 berkas dipilih
-                {!!batch.length && <ul>{batch.map((file, index) => <li key={index}>{file.name}</li>)}</ul>}
-              </div>
-            </div>}
-            {slots.filter(slot => !auto || slot.id === 'sls_detail').map(slot => {
-              const savedFile = matchingInputs?.files[slot.id]
-              const hint = savedFile ? `Tersimpan · ${savedFile}` : workbook ? 'Pilih workbook XLSX atau XLS' : slot.id === 'sls_detail' ? 'CSV SSLS atau Excel Sheet9' : 'Pilih CSV, TSV, Excel, atau JSON'
-              return <label key={slot.id} className="file-slot"><FileSpreadsheet size={20} aria-hidden="true" /><span><b>{slot.label}</b><small>{files[slot.id]?.name || hint}</small></span><input aria-label={slot.label} type="file" accept={workbook ? '.xlsx,.xls' : tabularFormats} required={slot.id !== 'sls_detail' && !files[slot.id] && !savedFile} onChange={event => {
-              const file = event.target.files?.[0]
-              setFiles(current => ({ ...current, [slot.id]: file }))
-              if (suggestion?.slot === slot.id) setSuggestion(undefined)
-              setApplied(undefined); setAiError('')
-            }} /></label>})}
-            {!!tableSources.length && <a href="#tabel-sumber" className="text-button source-jump">Lihat tabel sumber <ArrowDown size={14} aria-hidden="true" /></a>}
-          </div>
-
-          <section className="upload-step form-stack csv-assist" aria-label="Bantuan Gemini">
-            <div className="step-heading"><span className="step-badge">2</span><div className="ai-panel-heading">
-              <h3>Bantuan Gemini</h3>
-              <span className="ai-health" data-status={health} role="status">{suggesting ? 'Sedang menganalisis' : checkingAi ? 'Memeriksa koneksi…' : geminiLabels[health]}</span>
-            </div></div>
-            <p>{analysisHint}</p>
-            {health === 'unavailable' && <p>Coba cek koneksi kembali atau lanjutkan dengan pemetaan manual.</p>}
+      {setup && sourceError && <Alert>{sourceError}</Alert>}
+      <form id={uploadFormId} hidden={!showUploadForm} className="form-stack upload-form" onSubmit={event => { event.preventDefault(); if (!setup) void previewUpload() }}>
+        <fieldset key={inputRevision} disabled={closed || busy || suggesting || (assignment && processing && !error)} className="form-stack bare-fieldset">
+          {!setup && <div className="import-dates form-stack">
+            <div className="form-columns"><label>Tanggal kondisi<input type="date" required value={date} onChange={event => { setDate(event.target.value); invalidateCheck() }} /></label><label>Jam kondisi (WIB)<input type="time" required value={time} onChange={event => { setTime(event.target.value); invalidateCheck() }} /></label></div>
+            {assignment && detail.preview && <button type="button" className="button subtle" onClick={() => { setDate(detail.preview!.condition.date); setTime(detail.preview!.condition.time); invalidateCheck() }}>Pakai kondisi ringkasan terakhir · {conditionDate(detail.preview.condition.date)} · {detail.preview.condition.time} WIB</button>}
+            {!assignment && savedInputs && !matchingInputs && <button type="button" className="button subtle" onClick={() => { invalidateCheck(); setDate(savedInputs.date); setTime(savedInputs.time) }}>Pakai kondisi terakhir · {conditionDate(savedInputs.date)} · {savedInputs.time} WIB</button>}
+            {!assignment && matchingInputs && <p className="muted-text">Berkas tersimpan bisa dipakai kembali pada kondisi ini.</p>}
+          </div>}
+          {!setup && initialUpload && !assignment && !auto && !workbook && slots.length > 1 &&
             <div className="actions">
-              {aiSlots.length ? aiSlots.map(slot => <button className="button" type="button" key={slot.id} onClick={() => void analyzeFile(slot.id)} disabled={!aiEnabled || processing || draftPending}><Sparkles size={15} aria-hidden="true" /> Analisis {slot.format} {slot.label}</button>) :
-                <button className="button" type="button" disabled>Analisis berkas</button>}
-              {detail.aiAvailable && (auto || workbook) && <button className="text-button" type="button" onClick={() => { setAuto(false); setWorkbook(false); setSuggestion(undefined) }}>Pilih berkas per dataset</button>}
-              <button className="text-button" type="button" onClick={() => void checkAi()} disabled={checkingAi}>Cek koneksi Gemini</button>
+              <label className="button input-picker">
+                Pilih beberapa berkas
+                <input type="file" aria-label="Pilih berkas sesuai urutan sumber" multiple accept={tabularFormats} onChange={event => {
+                  invalidateCheck()
+                  const selected = Array.from(event.target.files ?? [])
+                  event.target.value = ''
+                  if (!selected.length) return
+                  if (selected.length > slots.length) { setError(`Pilih maksimal ${slots.length} berkas sesuai urutan tabel.`); return }
+                  setFiles(Object.fromEntries(slots.map((slot, index) => [slot.id, selected[index]])))
+                  setError('')
+                }} />
+              </label>
+              <span className="muted-text">Urutan berkas mengikuti tabel sumber.</span>
+            </div>}
+            {setup && detail.template === 'susenas' && <label>Profil sumber<Select value={workbook ? 'workbook' : 'separate'} options={[{ value: 'workbook', label: 'Satu workbook Susenas dan Seruti' }, { value: 'separate', label: 'Berkas terpisah per dataset' }]} onChange={value => { invalidateCheck(); setWorkbook(value === 'workbook'); setSuggestion(undefined) }} /></label>}
+            {setup && detail.template === 'pes' && <label>Cara memilih berkas<Select value={auto ? 'auto' : 'manual'} options={[{ value: 'auto', label: 'Deteksi otomatis' }, { value: 'manual', label: `Pilih per dataset${detail.aiAvailable ? ' (manual atau Gemini)' : ''}` }]} onChange={value => { invalidateCheck(); setAuto(value === 'auto'); setSuggestion(undefined) }} /></label>}
+          {assignment && setup ? <div className="table-scroll input-table" role="region" aria-label="Sumber bawaan Assignment" tabIndex={0}>
+            <table><thead><tr><th scope="col">Sumber bawaan</th><th scope="col">Penggunaan</th></tr></thead>
+              <tbody><tr><th scope="row">Ringkasan Sub-SLS</th><td>Progres pada dashboard</td></tr>
+                <tr><th scope="row">Rincian assignment (UB)</th><td>Rincian untuk admin dan developer</td></tr></tbody>
+            </table>
+          </div> : <div className="table-scroll input-table" role="region" aria-label={setup ? 'Sumber dan berkas contoh' : 'Berkas yang dibutuhkan'} tabIndex={0}>
+            <table>
+              <thead><tr><th scope="col">Sumber</th><th scope="col">Berkas</th><th scope="col">Pilih</th></tr></thead>
+              <tbody>
+                {assignment && <tr><th scope="row">Ringkasan Sub-SLS atau rincian UB<small>Pilih satu atau keduanya. Jenis berkas dikenali otomatis.</small></th>
+                  <td><div id="assignment-upload-selection" className="upload-file-names" aria-live="polite">{batch.length} dari 2 berkas dipilih
+                    {batch.map((file, index) => <small key={index}>{file.name}</small>)}
+                    {batch.length > 2 && <small>Pilih maksimal 2 berkas.</small>}</div></td>
+                  <td><label className="button primary input-picker">Pilih berkas<input type="file" multiple accept={tabularFormats} aria-label="Berkas ringkasan dan rincian UB" aria-describedby="assignment-upload-selection" onChange={event => {
+                    const selected = Array.from(event.target.files ?? [])
+                    invalidateCheck(); setBatch(selected)
+                    if (selected.length > 0 && selected.length <= 2 && date && time && !draftPending) void previewUpload(selected)
+                  }} /></label></td>
+                </tr>}
+                {auto && <tr><th scope="row">Ekspor progres PES<small>3 berkas · SLS, Non-UB, UB</small></th>
+                  <td><div id="batch-selection" className="upload-file-names" aria-live="polite">{batch.length}/3 dipilih{batch.map((file, index) => <small key={index}>{file.name}</small>)}</div></td>
+                  <td><label className="button primary input-picker">Pilih berkas<input aria-label="Tiga ekspor progres PES" aria-describedby="batch-selection" type="file" multiple accept={tabularFormats} onChange={event => { invalidateCheck(); setBatch(Array.from(event.target.files ?? [])) }} /></label></td>
+                </tr>}
+                {!assignment && slots.filter(slot => !auto || slot.id === 'sls_detail').map(slot => {
+                  const savedFile = matchingInputs?.files[slot.id]
+                  const converted = convertedDownloads[slot.id]
+                  return <tr key={slot.id}>
+                    <th scope="row">{slot.id === 'sls_detail' ? 'Rincian SSLS' : slot.label}{slot.id === 'sls_detail' && <small>Opsional</small>}</th>
+                    <td className="upload-file-name">
+                      {convertingPdf === slot.id ? 'Mengonversi PDF ke Excel…' : files[slot.id]?.name || savedFile || 'Belum dipilih'}
+                      {!files[slot.id] && savedFile && <small>Tersimpan</small>}
+                      {converted && <small>PDF → Excel ({converted.rows} baris · {converted.sheets.join(', ')}) · <a href={converted.url} download={converted.filename}>Unduh .xlsx</a></small>}
+                    </td>
+                    <td><label className="button primary input-picker">{files[slot.id] || savedFile ? 'Ganti berkas' : 'Pilih berkas'}<input aria-label={slot.label} type="file" accept={workbook ? '.xlsx,.xls' : tabularFormats} required={!setup && slot.id !== 'sls_detail' && !files[slot.id] && !savedFile} onChange={event => {
+                      void handleSlotFile(slot.id, event.target.files?.[0])
+                    }} /></label></td>
+                  </tr>
+                })}
+              </tbody>
+            </table>
+          </div>}
+          {setup && !assignment && tableSources.length > 0 && <a href="#tabel-sumber" className="button subtle source-jump">Lihat tabel sumber</a>}
+
+          {setup && !assignment && <section className="upload-step form-stack csv-assist" aria-label="Bantuan Gemini">
+            <div className="ai-panel-heading">
+              <h3>Bantuan Gemini</h3>
+              <div className="ai-connection">
+                <span className="ai-health" data-status={health} role="status">{suggesting ? 'Sedang menganalisis' : checkingAi ? 'Memeriksa koneksi…' : geminiLabels[health]}</span>
+                <button className="icon-button" type="button" aria-label="Cek koneksi Gemini" title="Cek koneksi Gemini" onClick={() => void checkAi()} disabled={checkingAi}><Wifi size={18} aria-hidden="true" /></button>
+              </div>
             </div>
+            <p>{analysisHint}</p>
+            {!auto && !workbook && (aiSlots.length ? <div className="actions">{aiSlots.map(slot => <button className="button primary" type="button" key={slot.id} onClick={() => void analyzeFile(slot.id)} disabled={!aiEnabled || processing || draftPending}><Sparkles size={15} aria-hidden="true" /> Analisis {slot.format} {slot.label}</button>)}</div> : null)}
             {!auto && <details className="mapping"><summary><Settings2 size={16} aria-hidden="true" /> Pemetaan berkas</summary><p>Opsional: tentukan lembar, baris judul, atau kolom identitas secara manual jika ingin menyesuaikan.</p>
               {slots.map(slot => <details className="mapping-slot" key={slot.id}><summary>{slot.label}</summary>
                 <div className="form-stack mapping-fields">
@@ -362,31 +537,34 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
                     {!workbook && slot.id !== 'sls_detail' && <label>Jalur daftar JSON<input value={mappings[slot.id]?.jsonPath ?? ''} onChange={event => setMapping(slot.id, 'jsonPath', event.target.value)} placeholder="Contoh data.wilayah" /></label>}
                   </fieldset>
                   {!workbook && slot.id !== 'sls_detail' && <fieldset className="form-stack mapping-group"><legend>Pemetaan kolom</legend>
-                    <label>{detail.draft.datasets.find(item => item.id === slot.id)?.grain === 'person' ? 'Judul kolom nama atau kode petugas' : 'Judul kolom wilayah atau identitas'}<input value={mappings[slot.id]?.region ?? ''} onChange={event => setMapping(slot.id, 'region', event.target.value)} placeholder="Otomatis" /></label>
+                    {mappings[slot.id]?.identityColumns ? <p className="muted-text">Kunci gabungan · {mappings[slot.id].identityColumns!.join(' + ')}</p> :
+                      <label>{detail.draft.datasets.find(item => item.id === slot.id)?.grain === 'person' ? 'Judul kolom nama atau kode petugas' : 'Judul kolom wilayah atau identitas'}<input value={mappings[slot.id]?.region ?? ''} onChange={event => setMapping(slot.id, 'region', event.target.value)} placeholder="Otomatis" /></label>}
                     {slot.fields.filter(field => field.enabled !== false && !field.derived && !field.formula).map(field => <label key={field.id}>{field.label}<input value={mappings[slot.id]?.columns?.[field.id] ?? ''} onChange={event => setColumn(slot.id, field.id, event.target.value)} placeholder="Judul sumber atau jalur JSON" /></label>)}
                   </fieldset>}
                 </div>
               </details>)}
             </details>}
-          </section>
-
-          <div className="upload-step form-stack">
-            <div className="step-heading"><span className="step-badge">3</span><div><h3>Periksa & masukkan data ke pratinjau</h3><p className="muted-text">Validasi isi berkas, lalu konfirmasi kata sandi agar data langsung tampil pada pratinjau dashboard.</p></div></div>
-            {draftPending && <p className="muted-text" role="status">Pemeriksaan tersedia setelah draf tersimpan.</p>}
-            <button className="button primary" disabled={draftPending || processing || (auto ? batch.length !== 3 : missingFiles || !updatedFiles && !canReapply)}>{busy || processing ? 'Memproses…' : 'Periksa unggahan'}</button>
+          </section>}
+          {!assignment && <p className="muted-text">{profilePending ? 'Perubahan pengaturan hanya berlaku di halaman ini sampai disimpan atau unggahan diterapkan.' : `Profil ${detail.uploadProfile ? 'tersimpan' : 'bawaan'} · ${profile === 'workbook' ? 'Satu workbook' : profile === 'auto' ? 'Deteksi otomatis PES' : 'Berkas per sumber'}.`}{setup && ' Berkas contoh dipilih di perangkat ini.'}</p>}
+          <div className="actions import-submit">
+            {setup && !assignment && profilePending && <button className="button" type="button" disabled={draftPending || processing || suggesting} onClick={() => void saveProfile()}>Simpan pengaturan sumber</button>}
+            {setup ? <button className="button primary" type="button" disabled={draftPending || processing || suggesting} onClick={() => setQuery({ tab: 'data' })}>Lanjut ke unggah</button> : <>
+              {!assignment && <span className="muted-text" role="status">{readyFiles} dari {requiredFiles} berkas wajib siap</span>}
+              <button className="button primary" disabled={draftPending || checkingFiles || !selectionReady}>{busy || checkingFiles ? 'Memproses…' : needsRecheck || staleRevision ? 'Periksa ulang' : 'Periksa unggahan'}</button>
+            </>}
           </div>
         </fieldset>
       </form>
     </section>
-    <div className="import-review">
-    {(suggesting || aiError || suggestion || applied) && <section ref={reviewRef} tabIndex={-1} className="panel studio-panel ai-suggestion" aria-label="Usulan Gemini">
+    <div className="import-review" hidden={setup && !hasSuggestion}>
+    {setup && hasSuggestion && <section ref={reviewRef} tabIndex={-1} className="panel studio-panel ai-suggestion" aria-label="Usulan Gemini">
       <div className="panel-heading"><h2>Usulan Gemini</h2></div>
       {suggesting && !showAnalysis && analysis && <div className="form-stack">
         <p role="status">{analysis.percent}% · {analysis.message}</p>
         <button type="button" className="button" onClick={() => setShowAnalysis(true)}>Lihat progres analisis</button>
       </div>}
       {aiError && <Alert>{aiError}</Alert>}
-      {applied && <Alert tone="success">{applied.designed ? 'Usulan struktur dan komponen dashboard disimpan ke draf. Lanjutkan ke Langkah 3 (Periksa unggahan) agar data tampil di pratinjau.' : 'Usulan dimasukkan ke pemetaan. Lanjutkan ke Langkah 3 (Periksa unggahan).'}
+      {applied && <Alert tone="success">{applied.designed ? 'Struktur sumber dan komponen sudah disiapkan. Lanjutkan ke unggah.' : 'Pemetaan sudah siap. Lanjutkan ke unggah.'}
         {detail.canManage && <div className="actions">
           <button className="text-button" type="button" onClick={() => setQuery({ tab: 'editor', section: 'fields', source: applied.slot })}>Atur kolom sumber</button>
           {applied.designed && <button className="text-button" type="button" onClick={() => setQuery({ tab: 'editor', section: 'widgets' })}>Poles di Editor</button>}
@@ -413,64 +591,76 @@ export function UploadPanel({ detail, onUpdate, draftPending }: { detail: Dashbo
         </div>
       </div>}
     </section>}
-    {(error || success || job) && <section className="panel studio-panel" aria-live="polite">
+    {!setup && needsRecheck && <Alert tone="info">Masukan berubah. Periksa ulang untuk mengonfirmasi kondisi terbaru.</Alert>}
+    {!setup && (error || success || job) && <section className="panel studio-panel" aria-live="polite">
       <div className="panel-heading"><div><h2>Hasil pemeriksaan</h2>{job && <p>{conditionDate(job.date)} · {job.time} WIB</p>}</div></div>
       {error && <Alert>{error}</Alert>}
       {success && <Alert tone="success">{success}
         <div className="actions">
-          <button type="button" className="text-button" onClick={() => setQuery({ tab: 'preview' })}>Buka Pratinjau penuh</button>
-          {detail.canManage && <button type="button" className="text-button" onClick={() => setQuery({ tab: 'editor' })}>Poles di Editor</button>}
-          {detail.canManage && <button type="button" className="text-button" onClick={() => setQuery({ tab: 'access' })}>Lanjut ke penerbitan</button>}
+          {detail.canManage && <button type="button" className="button primary" onClick={() => setQuery({ tab: 'editor', section: 'widgets' })}>Susun tampilan</button>}
+          <button type="button" className="button subtle" onClick={() => setQuery({ tab: 'preview' })}><Eye size={16} aria-hidden="true" /> Lihat pratinjau</button>
         </div>
       </Alert>}
       {processing && <Alert tone="info">Worker sedang memeriksa berkas. Anda dapat membuka kembali pekerjaan ini dari riwayat unggahan.</Alert>}
-      {job?.errors.map((item, index) => <Alert key={index}>{item.location && <b>{item.location} · </b>}{item.message}</Alert>)}
+      {!!job?.errors.length && <ImportErrors errors={job.errors} />}
       {job?.warnings.map((item, index) => <Alert key={index} tone="info">{item.message}</Alert>)}
       {!!job?.errors.length && <a href={`/api/admin/imports/${job.id}/errors`} className="button">Unduh daftar kesalahan</a>}
+      {detail.canManage && !assignment && job?.errors.some(item => ['COLUMN_MISSING', 'AMBIGUOUS_SHEET', 'AMBIGUOUS_HEADER', 'MAPPING_CONFLICT', 'AMBIGUOUS_JSON'].includes(item.code)) &&
+        <button type="button" className="button primary" onClick={() => setQuery({ tab: 'sources' })}>Perbaiki pemetaan sumber</button>}
+      {detail.canManage && job?.errors.some(item => item.code === 'DATETIME_MAPPING') &&
+        <p>Contoh tanggal dan jam yang sesuai adalah 24/11/2026 15:58:00. <Link className="button" to="?tab=editor&section=fields">Buka pengaturan kolom</Link></p>}
       {job?.status === 'published' && !success && <Alert tone="success">Pekerjaan ini sudah diterapkan.</Alert>}
+      {job?.assignmentDetailRows && ['ready', 'published'].includes(job.status) && <div className="result-card">
+        <div className="sample"><b>Rincian assignment (UB)</b><p>{fmt.format(job.assignmentDetailRows)} assignment · {job.files.assignment_detail}</p></div>
+      </div>}
       {!!job?.differences.length && <div className="import-results">{job.differences.map(diff => {
         const dataset = detail.draft.datasets.find(item => item.id === diff.id)
         const person = dataset?.grain === 'person'
+        const record = dataset?.grain === 'record'
+        const entity = person ? 'petugas' : record ? 'observasi' : assignment ? 'Sub-SLS' : 'wilayah'
         return <details className="result-card" key={diff.id}>
-          <summary><span><b>{dataset?.label ?? diff.id}</b><small>{diff.rows} {person ? 'petugas' : 'wilayah'}{diff.detailed ? ` · ${diff.detailed} rincian SSLS` : ''}</small></span>{!person && <span>Target <b>{diff.target == null ? '—' : fmt.format(diff.target)}</b></span>}{diff.source && <small className="result-source">{diff.source}</small>}</summary>
-          <div className="sample">{person ? <p>{diff.newCodes.length} petugas baru · {diff.gone.length} petugas keluar dari data</p> :
-            <p>Target sebelumnya {diff.before == null ? '—' : fmt.format(diff.before)}{diff.newCodes.length ? ` · Wilayah baru ${diff.newCodes.join(', ')}` : ''}{diff.gone.length ? ` · Wilayah hilang ${diff.gone.join(', ')}` : ''}</p>}
-            {diff.samples.map(row => <p key={row.code}><b>{row.name}</b> {Object.entries(row.values).map(([key, value]) => {
-              const unit = dataset?.fields.find(field => field.id === key)?.unit
-              return `${key} ${unit === 'datetime' && typeof value === 'string' ? formatDateTime(value) : value ?? '—'}`
-            }).join(' · ')}</p>)}</div>
+          <summary><span><b>{dataset?.label ?? diff.id}</b><small>{diff.rows} {entity}{diff.detailed ? ` · ${diff.detailed} rincian SSLS` : ''}</small></span>{!person && !record && <span>{assignment ? 'Total assignment' : 'Target'} <b>{diff.target == null ? '—' : fmt.format(diff.target)}</b></span>}{diff.source && <small className="result-source">{diff.source}</small>}</summary>
+          <div className="sample">{person || record ? <p>{diff.newCodes.length} {entity} baru · {diff.gone.length} {entity} keluar dari data</p> :
+            <p>{assignment ? 'Total sebelumnya' : 'Target sebelumnya'} {diff.before == null ? '—' : fmt.format(diff.before)}{diff.newCodes.length ? ` · ${assignment ? 'Sub-SLS' : 'Wilayah'} baru ${diff.newCodes.join(', ')}` : ''}{diff.gone.length ? ` · ${assignment ? 'Sub-SLS' : 'Wilayah'} hilang ${diff.gone.join(', ')}` : ''}</p>}
+            {!!diff.samples.length && <details><summary>Contoh baris</summary><div className="table-scroll" tabIndex={0} role="region" aria-label={`Contoh baris ${dataset?.label ?? diff.id}`}>
+              <table><thead><tr><th scope="col">{person ? 'Petugas' : record ? 'Identitas' : 'Wilayah'}</th>{Object.keys(diff.samples[0].values).map(key =>
+                <th scope="col" key={key}>{dataset?.fields.find(field => field.id === key)?.label ?? key}</th>
+              )}</tr></thead><tbody>{diff.samples.map(row => <tr key={row.code}><th scope="row">{row.name}</th>
+                {Object.keys(diff.samples[0].values).map(key => {
+                  const value = row.values[key]
+                  const unit = dataset?.fields.find(field => field.id === key)?.unit
+                  return <td key={key}>{value == null ? '—' : unit === 'datetime' && typeof value === 'string' ? formatDateTime(value) :
+                    typeof value === 'number' ? (unit === 'percent' ? pct : fmt).format(value) : value}</td>
+                })}</tr>)}</tbody></table>
+            </div></details>}</div>
         </details>
       })}</div>}
       {job?.collection?.map(item => <p className="empty-inline" key={item.date}>Backup/Split · {conditionDate(item.date)}{item.time && ` · ${item.time} WIB`} · {item.count} wilayah</p>)}
-      {job?.status === 'ready' && !closed && <form className="form-stack confirmation" onSubmit={commit}>
-        <p><Info size={16} /> Masukkan kata sandi akun untuk menerapkan hasil pemeriksaan ini.</p>
+      {staleRevision && <Alert tone="info">Konfigurasi dashboard berubah. Pilih berkas dan periksa ulang.</Alert>}
+      {job?.status === 'ready' && !staleRevision && !closed && <form key={job.id} className="form-stack confirmation" onSubmit={commit}>
+        <p><Info size={16} /> Masukkan kata sandi untuk menerapkan kondisi {conditionDate(job.date)} · {job.time} WIB.</p>
+        <p className="muted-text">{Object.values(job.files).join(', ')}</p>
         {job.warnings.length > 0 && <label>Alasan menerima peringatan<input name="reason" required minLength={3} maxLength={300} /></label>}
         <label>Kata sandi konfirmasi<input type="password" name="password" autoComplete="current-password" required maxLength={200} /></label>
         <button className="button primary" disabled={busy || draftPending}>{busy ? 'Menerapkan…' : 'Terapkan hasil unggahan'}</button>
       </form>}
     </section>}
-    <section className="panel studio-panel">
-      <div className="panel-heading"><h2>Riwayat unggahan</h2></div>
-      <div className="job-list">{detail.jobs.length ? detail.jobs.map(item => <button type="button" aria-pressed={item.id === jobId} className={item.id === jobId ? 'selected' : ''} key={item.id} onClick={() => {
-        if (item.id === jobId) return
-        setError(''); setSuccess(''); setJob(undefined); setQuery({ tab: 'data', job: item.id })
-      }}>
-        <span><b>{conditionDate(item.date)} · {item.time} WIB</b><small>{Object.values(item.files).join(', ')}</small></span><span className="pill">{item.status === 'ready' ? 'Siap' : item.status === 'published' ? 'Tersimpan' : ['uploaded', 'validating'].includes(item.status) ? 'Memeriksa' : 'Perlu koreksi'}</span>
-      </button>) : <p className="empty-inline">Belum ada pekerjaan unggahan.</p>}</div>
-    </section>
+    {!setup && detail.jobs.length > 0 && <details className="panel studio-panel import-history">
+      <summary><strong>Riwayat unggahan</strong><span className="pill">{detail.jobs.length}</span></summary>
+      {detail.jobs.length ? <div className="table-scroll input-table" role="region" aria-label="Daftar riwayat unggahan" tabIndex={0}><table>
+        <thead><tr><th scope="col">Kondisi</th><th scope="col">Status</th><th scope="col">Aksi</th></tr></thead>
+        <tbody>{detail.jobs.map(item => <tr key={item.id}>
+          <th scope="row">{conditionDate(item.date)} · {item.time} WIB<small>{Object.values(item.files).join(', ')}</small></th>
+          <td><span className="pill">{item.status === 'ready' ? 'Siap' : item.status === 'published' ? 'Tersimpan' : ['uploaded', 'validating'].includes(item.status) ? 'Memeriksa' : 'Perlu koreksi'}</span></td>
+          <td><button type="button" className="button subtle" aria-pressed={item.id === jobId} aria-label={'Lihat unggahan ' + conditionDate(item.date) + ' ' + item.time} onClick={() => {
+            if (item.id === jobId) return
+            setError(''); setSuccess(''); setNeedsRecheck(false); setJob(undefined); setFiles({}); setBatch([]); setInputRevision(current => current + 1); setQuery({ tab: 'data', job: item.id })
+          }}>Lihat</button></td>
+        </tr>)}</tbody>
+      </table></div> : <p className="empty-inline">Belum ada unggahan.</p>}
+    </details>}
     </div>
-    {hasRealPreview && <section className="panel studio-panel wide upload-preview" aria-label="Pratinjau dashboard">
-      <div className="source-heading">
-        <div><h2>Pratinjau dashboard</h2><p>Data sudah masuk ke draf. Tinjau kartu, grafik, dan tabel di bawah, lalu poles di Editor atau langsung terbitkan.</p></div>
-        <div className="actions">
-          <button type="button" className="button" onClick={() => setQuery({ tab: 'preview' })}><Eye size={15} aria-hidden="true" /> Pratinjau penuh</button>
-          {detail.canManage && <button type="button" className="button" onClick={() => setQuery({ tab: 'editor' })}><Settings size={15} aria-hidden="true" /> Poles di Editor</button>}
-          {detail.canManage && <button type="button" className="button primary" onClick={() => setQuery({ tab: 'access' })}><Globe size={15} aria-hidden="true" /> Lanjut terbitkan</button>}
-        </div>
-      </div>
-      <DraftPreview detail={detail} inline />
-    </section>}
-    {(tableSources.length > 0 || detail.draft.datasets.some(dataset => dataset.join)) && <SourceWorkbench detail={detail} sources={tableSources} mappings={mappings}
+    {setup && !assignment && (tableSources.length > 0 || detail.draft.datasets.some(dataset => dataset.join)) && <SourceWorkbench detail={detail} sources={tableSources} mappings={mappings}
       locked={closed || busy || suggesting || processing || draftPending} save={saveFromTable} />}
     {analysis && <CsvAnalysisDialog progress={analysis} open={showAnalysis} onClose={() => {
       setShowAnalysis(false)

@@ -1,34 +1,38 @@
 import { randomUUID } from 'node:crypto'
 import { hash as passwordHash, verify, Algorithm } from '@node-rs/argon2'
 import { z } from 'zod'
-import { activeFields, dateSchema, definitionSchema, timeSchema, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type Report, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
-import type { CsvAnalysisStage } from '../../../packages/contracts/csv-analysis'
+import { activeFields, dateSchema, definitionSchema, timeSchema, type AssignmentDetails, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type Report, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
+import type { CsvAnalysisStage, InitialAnalysis, InitialRelation } from '../../../packages/contracts/csv-analysis'
 import type { MemberRole, SuperadminPolicy } from '../../../packages/contracts/accounts'
 import { aggregate, applyFormulas, previousDay } from '../../../packages/metrics/index'
 import { compileFormulas, evaluate, parseFormula } from '../../../packages/metrics/formula'
-import { ImportError, joinDataset, normalizeUpload, previewSource, readDataset, type InputFile } from '../../../packages/adapters/index'
+import { ImportError, inspectInitialFile, joinDataset, normalizeUpload, previewSource, readAssignmentDetails, readDataset, resolveAssignmentBatch, type InputFile } from '../../../packages/adapters/index'
 import { templateDefinition, templates } from '../../../templates/index'
 import { exampleDates, exampleFiles } from '../../../fixtures/synthetic/index'
 import { account, audit, datasetSignature, fail, hash, now, permissions, superadminPolicy, superadminPolicyKey, token, type AccessSession, type Dashboard, type Grant, type ImportJob, type Proof, type Release, type Session, type Snapshot, type User } from './model'
 import type { Records, Store } from './store'
 import { openObjects, type Objects } from './objects'
 import { JobQueue } from './queues'
-import { cachedGeminiStatus, checkGeminiStatus, geminiAvailable, suggestCsv } from './gemini'
+import { cachedGeminiStatus, checkGeminiStatus, geminiAvailable, getGeminiSettingsSummary, setGeminiApiKey, suggestCsv, suggestInitialLayout } from './gemini'
+import { labelBpsRow } from './location-reference'
 
 export type Credentials = { session?: string; shared?: string }
 const duration = 8 * 60 * 60 * 1000
 const byCondition = (a: Condition, b: Condition) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time)
 const releaseKey = (d: Dashboard, id: string) => `release:${d.id}:${id}`
 const snapshotKey = (d: Dashboard, id: string) => `snapshot:${d.id}:${id}`
+const assignmentDetailsKey = (id: string) => `assignment-details:${id}`
+const privateAssignmentRows = (file: InputFile) => readAssignmentDetails(file).map(row => ({ ...row, id: hash(row.id) }))
 const importObject = (job: string, slot: string) => `imports/${job}/${slot}`
 const requireDashboard = (db: Records, id: string) => db.get<Dashboard>(`dashboard:${id}`) ?? fail(404, 'NOT_FOUND', 'Dashboard tidak ditemukan.')
 const canManage = (db: Records, user: User, dashboard: Dashboard) => user.tenant === dashboard.tenant && permissions(db, user).dashboards
 const canEdit = (db: Records, user: User, dashboard: Dashboard) => canManage(db, user, dashboard) || (user.tenant === dashboard.tenant && user.role === 'operator' && dashboard.operators.includes(user.id))
+const canUpload = (db: Records, user: User, dashboard: Dashboard) => !dashboard.trashedAt && canEdit(db, user, dashboard) && (dashboard.template !== 'assignment' || user.role === 'admin' || user.role === 'developer')
 const sessionKey = (session: string) => 'session:' + hash(session)
 const userKey = (id: string) => 'user:' + id
 const hasPersonalRows = (definition: Definition) => definition.datasets.some(dataset => dataset.grain === 'person')
 function checkPersonalAccess(definition: Definition, visibility: Visibility) {
-  if (hasPersonalRows(definition) && visibility === 'public') fail(422, 'PERSONAL_DATA_REQUIRES_INVITES', 'Dashboard yang memuat progres per orang tidak dapat masuk katalog publik. Gunakan tautan berbagi atau undangan.')
+  if (hasPersonalRows(definition) && visibility === 'public') fail(422, 'PERSONAL_DATA_REQUIRES_INVITES', 'Dashboard yang memuat progres per orang tidak dapat masuk katalog publik. Gunakan tautan langsung, tautan berkode, atau undangan.')
 }
 const reservedSlugs = new Set(['api', 'assets', 'd', 'masuk', 'bagikan', 'katalog', 'template', 'panduan', 'profil', 'pengguna', 'studio', 'render', 'health', 'admin', 'auth', 'share', 'dashboards', 'jobs', 'exports', 'internal'])
 export const slugSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Gunakan huruf kecil, angka, dan tanda hubung (-).').min(3, 'Minimal 3 karakter.').max(60, 'Maksimal 60 karakter.').refine(value => !reservedSlugs.has(value), 'Alamat tautan tersebut dicadangkan oleh sistem.')
@@ -65,7 +69,10 @@ function snapshotData(definition: Definition, snapshot: Snapshot, publicOnly: bo
     const normalized = applyFormulas(dataset, source)
     const fields = activeFields(dataset).filter(field => !publicOnly || field.public)
     const project = (values: Record<string, string | number | null>) => Object.fromEntries(fields.map(field => [field.id, values[field.id] ?? null]))
-    const projectRow = ({ source, ...row }: (typeof normalized.rows)[number]) => ({ ...row, ...(!publicOnly ? { source } : {}), values: project(row.values) })
+    const projectRow = ({ source, ...row }: (typeof normalized.rows)[number]) => ({
+      ...(snapshot.demo ? row : labelBpsRow(row, dataset.grain === 'sub_sls')),
+      ...(!publicOnly ? { source } : {}), values: project(row.values),
+    })
     return [[dataset.id, { rows: normalized.rows.map(projectRow), reported: normalized.reported && project(normalized.reported), detail: (!publicOnly || dataset.publicDetail) ? normalized.detail?.map(projectRow) : undefined }]]
   }))
 }
@@ -85,6 +92,8 @@ export class Monitoring {
 
   async initialize() {
     this.dummyHash = await passwordHash(token(), { algorithm: Algorithm.Argon2id })
+    const savedGemini = await this.store.read(db => db.get<{ apiKey?: string }>('settings:gemini'))
+    if (savedGemini?.apiKey) setGeminiApiKey(savedGemini.apiKey)
     const production = this.onDemandJobs || process.env.NODE_ENV === 'production'
     const hasUser = await this.store.read(db => db.list<User>('user:').length > 0)
     if (!hasUser && (!this.onDemandJobs || process.env.ADMIN_PASSWORD)) {
@@ -261,9 +270,9 @@ export class Monitoring {
     return snapshot
   }
   authorize(db: Records, credentials: Credentials, dashboard: Dashboard) {
-    if (dashboard.archivedAt || !dashboard.activeRelease) return false
+    if (dashboard.archivedAt || dashboard.trashedAt || !dashboard.activeRelease) return false
     if (dashboard.demo) return !!this.user(db, credentials)
-    if (dashboard.visibility === 'public') return true
+    if (dashboard.visibility === 'public' || dashboard.visibility === 'direct') return true
     const user = this.user(db, credentials)
     if (user && canEdit(db, user, dashboard)) return true
     const active = (grant: Grant) => !grant.expires || grant.expires > Date.now()
@@ -274,13 +283,15 @@ export class Monitoring {
   }
   async catalog(credentials: Credentials) {
     return this.store.read(db => {
-      this.requireUser(db, credentials)
-      return db.list<Dashboard>('dashboard:').filter(dashboard => dashboard.activeRelease && !dashboard.archivedAt && dashboard.visibility === 'public')
-        .map(dashboard => {
-          const release = db.get<Release>(releaseKey(dashboard, dashboard.activeRelease!))!
-          const { title, description, period, satker, theme } = release.definition
-          return { slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time }
-        }).sort((a, b) => Number(b.demo) - Number(a.demo) || b.date.localeCompare(a.date))
+      const user = this.requireUser(db, credentials)
+      return db.list<Dashboard>('dashboard:').flatMap(dashboard => {
+        if (!dashboard.activeRelease || !this.authorize(db, credentials, dashboard)) return []
+        if (dashboard.visibility === 'direct' && !canEdit(db, user, dashboard)) return []
+        const release = db.get<Release>(releaseKey(dashboard, dashboard.activeRelease))
+        if (!release || (dashboard.visibility === 'public' && hasPersonalRows(release.definition))) return []
+        const { title, description, period, satker, theme } = release.definition
+        return [{ slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time }]
+      }).sort((a, b) => byCondition(b, a) || a.title.localeCompare(b.title, 'id-ID'))
     })
   }
 
@@ -321,21 +332,86 @@ export class Monitoring {
   async studio(credentials: Credentials) {
     return this.store.read(db => {
       const user = this.requireUser(db, credentials)
-      return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && canEdit(db, user, dashboard)).map(({ id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt }) => ({ id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt }))
+      return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && (dashboard.trashedAt ? canManage(db, user, dashboard) : canEdit(db, user, dashboard)))
+        .map(({ id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }) =>
+          ({ id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }))
     })
   }
   private protect(db: Records, credentials: Credentials, id: string, manage = false) {
     const user = this.requireUser(db, credentials)
     const dashboard = requireDashboard(db, id)
     if (dashboard.demo || !(manage ? canManage(db, user, dashboard) : canEdit(db, user, dashboard))) fail(403, 'FORBIDDEN', 'Anda tidak punya izin untuk dashboard ini.')
+    if (dashboard.trashedAt) fail(404, 'DASHBOARD_TRASHED', 'Dashboard ada di Sampah Studio. Pulihkan untuk membukanya kembali.')
     return { user, dashboard }
+  }
+  async setTrashed(credentials: Credentials, id: string, trashed: boolean, expected: number) {
+    return this.store.write(db => {
+      const user = this.requireUser(db, credentials)
+      const dashboard = requireDashboard(db, id)
+      if (dashboard.demo || !canManage(db, user, dashboard)) fail(403, 'FORBIDDEN', 'Anda tidak punya izin menghapus atau memulihkan dashboard ini.')
+      if (Boolean(dashboard.trashedAt) === trashed) return { trashedAt: dashboard.trashedAt ?? null }
+      checkRevision(dashboard.draftRevision, expected)
+      dashboard.trashedAt = trashed ? now() : null
+      dashboard.draftRevision++
+      dashboard.activityRevision++
+      dashboard.accessRevision++
+      putDashboard(db, dashboard)
+      audit(db, user.id, trashed ? 'trash' : 'restore', dashboard, {})
+      return { trashedAt: dashboard.trashedAt }
+    })
+  }
+  private protectUpload(db: Records, credentials: Credentials, id: string) {
+    const auth = this.protect(db, credentials, id)
+    if (!canUpload(db, auth.user, auth.dashboard)) fail(403, 'FORBIDDEN', 'Unggahan Assignment Sub-SLS hanya tersedia bagi Admin atau Developer.')
+    return auth
+  }
+  private protectAssignmentDetails(db: Records, credentials: Credentials, id: string) {
+    const auth = this.protectUpload(db, credentials, id)
+    if (auth.dashboard.template !== 'assignment') fail(404, 'NOT_FOUND', 'Rincian assignment tidak tersedia pada dashboard ini.')
+    return auth
+  }
+
+  async assignmentDetails(credentials: Credentials, id: string) {
+    return this.store.read(db => {
+      this.protectAssignmentDetails(db, credentials, id)
+      return db.get<AssignmentDetails>(assignmentDetailsKey(id)) ?? null
+    })
+  }
+
+  async saveAssignmentDetails(credentials: Credentials, id: string, file: InputFile, input: Condition & { password: string; expectedRevision: number }, ip: string) {
+    const user = await this.store.read(db => {
+      const auth = this.protectAssignmentDetails(db, credentials, id)
+      assertOpen(auth.dashboard)
+      return auth.user
+    })
+    const rateKey = `confirm:${user.id}:${ip}`
+    this.rate(rateKey)
+    if (!await verify(user.hash, input.password)) fail(401, 'PASSWORD_INCORRECT', 'Kata sandi akun tidak sesuai.')
+    this.attempts.delete(rateKey)
+    let rows: AssignmentDetails['rows']
+    try { rows = privateAssignmentRows(file) }
+    catch (error) {
+      if (error instanceof ImportError) fail(422, error.notice.code, error.message, error.notice.location)
+      throw error
+    }
+    return this.store.write(db => {
+      const auth = this.protectAssignmentDetails(db, credentials, id)
+      assertOpen(auth.dashboard)
+      if (user.id !== auth.user.id || user.passwordVersion !== auth.user.passwordVersion) fail(403, 'CONFIRM_REQUIRED', 'Konfirmasi kata sandi perlu diulang.')
+      const revision = db.get<AssignmentDetails>(assignmentDetailsKey(id))?.revision ?? 0
+      checkRevision(revision, input.expectedRevision)
+      const details = { date: input.date, time: input.time, rows, revision: revision + 1 }
+      db.put(assignmentDetailsKey(id), details)
+      audit(db, user.id, 'assignment_details_update', auth.dashboard, { revision: details.revision, rows: rows.length })
+      return details
+    })
   }
   async create(credentials: Credentials, template: TemplateId, title?: string) {
     return this.store.write(db => {
       const user = this.requireUser(db, credentials)
       if (!permissions(db, user).dashboards) fail(403, 'FORBIDDEN', 'Anda tidak punya izin membuat dashboard.')
       const dashboard = this.newDashboard(template, user.tenant, user.id, false, title)
-      if (template !== 'custom') for (const day of [0, 1] as const) {
+      if (template === 'pes' || template === 'susenas') for (const day of [0, 1] as const) {
         const { data, collection } = normalizeUpload(template, dashboard.draft.datasets, exampleFiles(template, day))
         this.addSnapshot(db, dashboard, { date: exampleDates[template][day], time: '14:00' }, data, `synthetic-${day}`, true, collection)
       }
@@ -350,23 +426,25 @@ export class Monitoring {
       const manage = canManage(db, user, dashboard)
       const dashboardJobs = db.list<ImportJob>('import:').filter(job => job.dashboardId === id)
       const jobs = dashboardJobs.filter(job => manage || job.owner === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      const snapshot = dashboard.template === 'custom' ? latestSnapshot(db, dashboard) : undefined
+      const snapshot = latestSnapshot(db, dashboard)
       const applied = snapshot && dashboardJobs.find(job => job.status === 'published' && job.snapshotId === snapshot.id)
       const active = dashboard.activeRelease ? db.get<Release>(releaseKey(dashboard, dashboard.activeRelease)) : undefined
       const { grants, operators, ...detail } = dashboard
       return {
-        ...detail, canManage: manage, canClose: manage, aiAvailable: geminiAvailable(), aiHealth: cachedGeminiStatus(),
+        ...detail, canManage: manage, canClose: manage, canUpload: canUpload(db, user, dashboard), aiAvailable: geminiAvailable(), aiHealth: cachedGeminiStatus(),
         grants: manage ? grants.map(({ hash: _hash, ...grant }) => grant) : [],
         operators: manage ? db.list<User>('user:').filter(member => member.role === 'operator' && member.tenant === dashboard.tenant).map(member => ({ id: member.id, name: member.name, email: member.email, assigned: operators.includes(member.id) })) : [],
-        jobs: jobs.map(({ data: _data, hash: _hash, mappings: _mappings, reusedFiles: _reusedFiles, baseSnapshotId: _baseSnapshotId, ...job }) => job),
+        jobs: jobs.map(({ data: _data, hash: _hash, mappings: _mappings, reusedFiles: _reusedFiles, baseSnapshotId: _baseSnapshotId, assignmentBatch: _assignmentBatch, ...job }) => job),
+        assignmentDetails: dashboard.template === 'assignment' && canUpload(db, user, dashboard) ? db.get<AssignmentDetails>(assignmentDetailsKey(id)) : undefined,
         activePersonal: active ? hasPersonalRows(active.definition) : false,
-        savedInputs: snapshot && applied && { snapshotId: applied.snapshotId, date: applied.date, time: applied.time,
-          files: reusableInputs(dashboard, snapshot, applied), schemaChanged: snapshot.signature !== datasetSignature(dashboard.draft) },
+        uploadProfile: dashboard.uploadProfile ?? (applied && (applied.files.workbook ? 'workbook' : applied.files.auto_1 ? 'auto' : 'separate')),
+        savedInputs: dashboard.template === 'custom' && snapshot && applied ? { snapshotId: applied.snapshotId, date: applied.date, time: applied.time,
+          files: reusableInputs(dashboard, snapshot, applied), schemaChanged: snapshot.signature !== datasetSignature(dashboard.draft) } : undefined,
         preview: dashboard.snapshotIds.length ? this.report(db, dashboard) : null,
       }
     })
   }
-  async saveDraft(credentials: Credentials, id: string, body: { definition: unknown; expectedRevision: number; mappings?: Record<string, UploadMapping> }) {
+  async saveDraft(credentials: Credentials, id: string, body: { definition: unknown; expectedRevision: number; mappings?: Record<string, UploadMapping>; uploadProfile?: Dashboard['uploadProfile'] }) {
     const definition = safeDefinition(body.definition)
     return this.store.write(db => {
       const { user, dashboard } = this.protect(db, credentials, id, true)
@@ -376,15 +454,24 @@ export class Monitoring {
         const next = definition.datasets.find(item => item.id === dataset.id)
         return !next || next.join || next.grain !== dataset.grain || dataset.fields.some(field => !activeFields(next).some(item => item.id === field.id && item.unit === field.unit && item.scale === field.scale && item.derived === field.derived))
       }))) fail(422, 'REQUIRED_TEMPLATE_FIELDS', 'Kolom baku template diperlukan untuk membaca sumber kegiatan.')
-      if (body.mappings && Object.keys(body.mappings).some(id => !definition.datasets.some(dataset => dataset.id === id))) {
+      const dedicatedSlots = dashboard.template === 'susenas' ? ['workbook'] : dashboard.template === 'pes' ? ['sls_detail'] : []
+      if (body.uploadProfile === 'workbook' && dashboard.template !== 'susenas' || body.uploadProfile === 'auto' && dashboard.template !== 'pes') {
+        fail(422, 'INVALID_UPLOAD_PROFILE', 'Profil berkas tidak sesuai dengan templat.')
+      }
+      if (body.mappings && Object.keys(body.mappings).some(id => !dedicatedSlots.includes(id) && !definition.datasets.some(dataset => dataset.id === id))) {
         fail(422, 'INVALID_MAPPING', 'Pemetaan harus merujuk ke dataset pada draf.')
+      }
+      if (body.mappings && Object.entries(body.mappings).some(([id, mapping]) => mapping.identityColumns &&
+        !definition.datasets.some(dataset => dataset.id === id && !dataset.join && dataset.grain === 'record'))) {
+        fail(422, 'INVALID_COMPOSITE_KEY', 'Kunci gabungan digunakan untuk sumber Baris beridentitas.')
       }
       dashboard.mappings = Object.fromEntries(Object.entries(dashboard.mappings).filter(([id]) => {
         const before = dashboard.draft.datasets.find(dataset => dataset.id === id)
         const after = definition.datasets.find(dataset => dataset.id === id)
-        return after && before?.grain === after.grain
+        return dedicatedSlots.includes(id) || after && before?.grain === after.grain
       }))
       dashboard.draft = definition
+      if (body.uploadProfile) dashboard.uploadProfile = body.uploadProfile
       if (body.mappings) dashboard.mappings = { ...dashboard.mappings, ...body.mappings }
       dashboard.draftRevision++
       putDashboard(db, dashboard)
@@ -395,7 +482,7 @@ export class Monitoring {
 
   async aiDraft(credentials: Credentials, id: string, file: InputFile, input: { slot: string; sheet?: string; headerRow?: number; stopRow?: number; identity?: string }, onProgress?: (stage: CsvAnalysisStage) => void) {
     const { user, dashboard, snapshot, manage } = await this.store.read(db => {
-      const auth = this.protect(db, credentials, id)
+      const auth = this.protectUpload(db, credentials, id)
       return { ...auth, snapshot: latestSnapshot(db, auth.dashboard), manage: canManage(db, auth.user, auth.dashboard) }
     })
     assertOpen(dashboard)
@@ -414,10 +501,90 @@ export class Monitoring {
     await this.store.read(db => this.protect(db, credentials, id))
     return { status: await checkGeminiStatus() }
   }
+  async aiSettings(credentials: Credentials) {
+    await this.store.read(db => {
+      const user = this.requireUser(db, credentials)
+      if (!permissions(db, user).dashboards) fail(403, 'FORBIDDEN', 'Hanya admin yang dapat mengelola pengaturan AI Gemini.')
+    })
+    return getGeminiSettingsSummary()
+  }
+  async updateAiSettings(credentials: Credentials, apiKey?: string | null) {
+    await this.store.write(db => {
+      const user = this.requireUser(db, credentials)
+      if (!permissions(db, user).dashboards) fail(403, 'FORBIDDEN', 'Hanya admin yang dapat mengelola pengaturan AI Gemini.')
+      const clean = apiKey?.trim() || ''
+      if (clean) db.put('settings:gemini', { apiKey: clean, updatedAt: now(), updatedBy: user.id })
+      else db.delete('settings:gemini')
+      setGeminiApiKey(clean || undefined)
+    })
+    const status = await checkGeminiStatus()
+    return { ...getGeminiSettingsSummary(), status }
+  }
+
+  async initialAnalysis(credentials: Credentials, id: string, files: InputFile[], useAi: boolean): Promise<InitialAnalysis> {
+    const { dashboard, user, snapshot } = await this.store.read(db => {
+      const { user, dashboard } = this.protect(db, credentials, id, true)
+      return { user, dashboard, snapshot: latestSnapshot(db, dashboard) }
+    })
+    assertOpen(dashboard)
+    if (dashboard.template !== 'custom' || (snapshot && !snapshot.demo)) fail(422, 'INITIAL_ANALYSIS_ONLY', 'Analisis beberapa berkas tersedia sebelum penerapan data pertama pada dashboard kustom.')
+    if (!files.length || files.length > 8) fail(422, 'INITIAL_FILE_COUNT', 'Pilih satu sampai delapan berkas.')
+    if (useAi) this.rate(`gemini:${user.id}`)
+    try {
+      const inspected = files.map(inspectInitialFile)
+      const sources = inspected.map(({ profile }) => profile)
+      const relations: InitialRelation[] = []
+      const keyWords = (name: string) => name.split(/[ _-]+/).filter(Boolean).sort().join(' ')
+      for (const [from, a] of inspected.entries()) for (const [to, b] of inspected.entries()) {
+        if (from === to) continue
+        for (const left of a.profile.columns) for (const right of b.profile.columns) {
+          if (!right.primary || !a.keys.has(left.index) || !b.keys.has(right.index)) continue
+          const header = keyWords(left.header)
+          const sameNamedKey = header === keyWords(right.header) && /\b(?:id|kode|code|key)\b/.test(header) && header.includes(' ')
+          const sameGeography = left.grain && left.grain === right.grain && left.grain !== 'person'
+          if (!sameNamedKey && !sameGeography) continue
+          const ids = a.keys.get(left.index)!
+          const lookup = b.keys.get(right.index)!
+          let matched = 0
+          for (const key of ids) if (lookup.has(key)) matched++
+          if (matched >= 2 && matched / ids.size >= .8) relations.push({
+            from: { source: from, column: left.index }, to: { source: to, column: right.index }, matched, total: ids.size,
+          })
+        }
+      }
+      const ranked = relations.sort((a, b) => b.matched / b.total - a.matched / a.total || b.matched - a.matched).slice(0, 20)
+      const advice = useAi && await suggestInitialLayout(sources, ranked)
+      if (advice) {
+        for (const item of advice.sources) {
+          const source = sources[item.source]
+          if (!source) continue
+          const identity = source.columns.find(column => column.index === item.identity && column.primary)
+          if (identity && (!identity.private || identity.index === source.identity) &&
+            (!source.grain || source.grain === 'record' || source.grain === identity.grain)) {
+            source.identity = identity.index
+            source.grain = identity.grain ?? 'record'
+          }
+          const actual = source.columns.find(column => column.index === item.progress?.actual && !column.private)
+          const target = source.columns.find(column => column.index === item.progress?.target && !column.private)
+          if (item.progress && actual && (actual.unit === 'percent' && item.progress.target === undefined ||
+            target && target.index !== actual.index && target.unit === actual.unit && ['count', 'number'].includes(actual.unit) && /target|sasaran/i.test(target.header))) {
+            source.progress = item.progress
+          }
+        }
+        for (const index of advice.relations) if (ranked[index]) ranked[index].preferred = true
+      }
+      return { sources, relations: ranked, expectedRevision: dashboard.draftRevision, method: advice ? 'gemini' : 'local',
+        warning: useAi && !advice ? 'Gemini belum tersedia. Hasil pemeriksaan struktur lokal tetap dapat digunakan.' : undefined,
+        preview: useAi ? inspected.map(source => source.preview()) : undefined }
+    } catch (error) {
+      if (error instanceof ImportError) fail(422, error.notice.code, error.message, error.notice.location)
+      throw error
+    }
+  }
 
   async inspectSource(credentials: Credentials, id: string, slot: string, file: InputFile, mapping: UploadMapping) {
     const dataset = await this.store.read(db => {
-      const { dashboard } = this.protect(db, credentials, id)
+      const { dashboard } = this.protectUpload(db, credentials, id)
       const dataset = dashboard.draft.datasets.find(item => item.id === slot && !item.join)
       const isTemplateInput = dashboard.template === 'pes' && /^(auto_[123]|sls_detail)$/.test(slot) || dashboard.template === 'susenas' && slot === 'workbook'
       if (!dataset && !isTemplateInput) fail(422, 'INVALID_SOURCE', 'Sumber berkas tidak tersedia pada draf.')
@@ -463,7 +630,7 @@ export class Monitoring {
 
   async prepare(credentials: Credentials, id: string, condition: Condition, files: Record<string, InputFile>, inputMappings: Record<string, UploadMapping> | undefined, reuseSnapshot?: string) {
     const { user, dashboard, applied, schemaChanged } = await this.store.read(db => {
-      const auth = this.protect(db, credentials, id)
+      const auth = this.protectUpload(db, credentials, id)
       if (!reuseSnapshot) return { ...auth, applied: undefined, schemaChanged: false }
       const snapshot = latestSnapshot(db, auth.dashboard)
       if (auth.dashboard.template !== 'custom' || snapshot?.id !== reuseSnapshot || byCondition(condition, snapshot) !== 0) {
@@ -474,6 +641,19 @@ export class Monitoring {
       return { ...auth, applied: { ...job, files: reusableInputs(auth.dashboard, snapshot, job) }, schemaChanged: snapshot.signature !== datasetSignature(auth.dashboard.draft) }
     })
     assertOpen(dashboard)
+    const mappings = inputMappings ?? dashboard.mappings
+    let detailRows: AssignmentDetails['rows'] | undefined
+    const batchSlots = Object.keys(files).filter(slot => /^assignment_auto_\d+$/.test(slot))
+    if (batchSlots.length) {
+      if (dashboard.template !== 'assignment' || batchSlots.length !== Object.keys(files).length) fail(422, 'FILE_SLOTS', 'Pilih berkas ringkasan atau rincian UB pada dashboard Assignment Sub-SLS.')
+      try {
+        files = resolveAssignmentBatch(batchSlots.map(slot => files[slot]), mappings.assignment)
+        if (files.assignment_detail) detailRows = privateAssignmentRows(files.assignment_detail)
+      } catch (error) {
+        if (error instanceof ImportError) fail(422, error.notice.code, error.message, error.notice.location)
+        throw error
+      }
+    }
     const slots = Object.keys(files)
     if (!slots.length && (!schemaChanged || dashboard.draft.datasets.some(dataset => !dataset.join && !Object.hasOwn(applied?.files ?? {}, dataset.id)))) {
       fail(422, 'FILE_REQUIRED', 'Pilih setidaknya satu berkas untuk diunggah.')
@@ -488,7 +668,6 @@ export class Monitoring {
       }
     })) : []
     const allFiles = { ...Object.fromEntries(reused.map(({ slot, file }) => [slot, file])), ...files }
-    const mappings = inputMappings ?? dashboard.mappings
     const autoSlots = ['auto_1', 'auto_2', 'auto_3']
     const completeBatch = dashboard.template === 'pes' && autoSlots.every(slot => Object.hasOwn(files, slot))
     const contents = Object.entries(allFiles).map(([slot, file]) => [
@@ -496,16 +675,21 @@ export class Monitoring {
       file.name.toLowerCase().split('.').at(-1),
       hash(file.bytes),
     ]).sort()
-    const fileHash = hash(JSON.stringify([condition, contents, mappings, datasetSignature(dashboard.draft)]))
+    const signature = datasetSignature(dashboard.draft)
+    const fileHash = hash(JSON.stringify([condition, contents, mappings, signature]))
+    const summaryHash = detailRows && files.assignment ? hash(JSON.stringify([condition, contents.filter(([slot]) => slot === 'assignment'), mappings, signature])) : undefined
+    const objectSlots = slots.filter(slot => !detailRows || slot !== 'assignment_detail')
     const jobId = randomUUID()
-    const discard = () => Promise.allSettled(slots.map(slot => this.objects.remove(importObject(jobId, slot))))
+    const discard = () => Promise.allSettled(objectSlots.map(slot => this.objects.remove(importObject(jobId, slot))))
     let result
     try {
-      const staged = await Promise.allSettled(slots.map(slot => this.objects.put(importObject(jobId, slot), files[slot].bytes)))
+      const staged = await Promise.allSettled(objectSlots.map(slot => this.objects.put(importObject(jobId, slot), files[slot].bytes)))
       if (staged.some(entry => entry.status === 'rejected')) fail(503, 'STORAGE_UNAVAILABLE', 'Berkas belum tersimpan. Coba unggah lagi.')
       result = await this.store.write(db => {
-        const current = this.protect(db, credentials, id).dashboard
+        const current = this.protectUpload(db, credentials, id).dashboard
         assertOpen(current)
+        const details = detailRows ? db.get<AssignmentDetails>(assignmentDetailsKey(id)) : undefined
+        if (details && byCondition(condition, details) < 0) fail(409, 'ASSIGNMENT_DETAILS_OLDER', 'Tanggal dan jam rincian lebih lama daripada rincian aktif. Untuk menambah riwayat, pilih berkas ringkasan saja.')
         if (reused.length && latestSnapshot(db, current)?.id !== reuseSnapshot) {
           fail(409, 'SOURCE_CONDITION_CHANGED', 'Berkas untuk kondisi ini sudah berubah. Muat ulang dan buat pemeriksaan baru.')
         }
@@ -514,6 +698,7 @@ export class Monitoring {
           return job.status === 'published' || (
             ['ready', 'uploaded', 'validating'].includes(job.status) &&
             job.activityRevision === current.activityRevision && job.draftRevision === current.draftRevision &&
+            (!job.assignmentBatch || job.assignmentBatch.expectedRevision === (details?.revision ?? 0)) &&
             (!job.baseSnapshotId || job.baseSnapshotId === reuseSnapshot)
           )
         })
@@ -526,6 +711,7 @@ export class Monitoring {
           id: jobId, dashboardId: id, owner: user.id, ...condition, hash: fileHash, status: 'uploaded', warnings: [], errors: [],
           mappings, draftRevision: current.draftRevision, activityRevision: current.activityRevision, createdAt: now(),
           files: Object.fromEntries(Object.entries(allFiles).map(([slot, file]) => [slot, file.name])),
+          ...(detailRows && { assignmentBatch: { rows: detailRows, expectedRevision: details?.revision ?? 0, summaryHash }, assignmentDetailRows: detailRows.length }),
           ...(reused.length ? { reusedFiles: Object.fromEntries(reused.map(({ slot, objectJob }) => [slot, objectJob])), baseSnapshotId: reuseSnapshot } : {}),
         }
         db.put('import:' + job.id, job)
@@ -570,8 +756,10 @@ export class Monitoring {
     let status: ImportJob['status'] = 'ready'
     const errors: Notice[] = []
     try {
-      const files = Object.fromEntries(await Promise.all(Object.entries(job.files).map(async ([slot, name]) => [slot, { name, bytes: await this.objects.get(importObject(job.reusedFiles?.[slot] ?? job.id, slot)) }])))
-      ;({ data, warnings, collection, sources } = normalizeUpload(dashboard.template, dashboard.draft.datasets, files, job.mappings))
+      const inputs = Object.entries(job.files).filter(([slot]) => !job.assignmentBatch || slot !== 'assignment_detail')
+      const files = Object.fromEntries(await Promise.all(inputs.map(async ([slot, name]) => [slot, { name, bytes: await this.objects.get(importObject(job.reusedFiles?.[slot] ?? job.id, slot)) }])))
+      if (job.assignmentBatch && !inputs.length) data = {}
+      else ({ data, warnings, collection, sources } = normalizeUpload(dashboard.template, dashboard.draft.datasets, files, job.mappings))
       for (const slot of sampleSlots(dashboard.template, data)) errors.push({ code: 'EXAMPLE_DATA', message: `Dataset ${slot} masih berisi berkas contoh yang disediakan. Ganti dengan data kegiatan untuk menerbitkannya.` })
     } catch (error) {
       if (error instanceof ImportError) errors.push(error.notice)
@@ -585,13 +773,14 @@ export class Monitoring {
       if (!saved || saved.claim !== claim) return
       const current = requireDashboard(db, job.dashboardId)
       const owner = db.get<User>('user:' + job.owner)
-      if (!owner || !canEdit(db, owner, current)) errors.push({ code: 'FORBIDDEN', message: 'Izin pengelola pada dashboard telah berubah.' })
+      if (!owner || !canUpload(db, owner, current)) errors.push({ code: 'FORBIDDEN', message: 'Izin unggah pada dashboard telah berubah.' })
       else if (current.activityStatus === 'closed') errors.push({ code: 'ACTIVITY_CLOSED', message: 'Kegiatan ditutup sebelum pemeriksaan selesai.' })
       else if (current.activityRevision !== job.activityRevision || current.draftRevision !== job.draftRevision) errors.push({ code: 'REVISION_CONFLICT', message: 'Dashboard berubah. Buat pratinjau ulang untuk data ini.' })
       saved.status = status === 'failed' ? status : errors.length ? 'invalid' : 'ready'
       saved.data = saved.status === 'ready' ? data : undefined
       saved.sources = sources
       saved.collection = saved.status === 'ready' ? collection : undefined
+      if (saved.status !== 'ready') delete saved.assignmentBatch
       saved.errors = errors
       saved.warnings = warnings
       delete saved.lease
@@ -604,18 +793,19 @@ export class Monitoring {
     const previous = latestSnapshot(db, dashboard)
     const differences = Object.entries(job.data ?? {}).map(([id, data]) => {
       const from = previous?.data[id]
-      const target = aggregate(data, 'target').value
-      const before = from && !previous?.demo ? aggregate(from, 'target').value : null
+      const totalField = dashboard.template === 'assignment' ? 'total_semua_assignment' : 'target'
+      const target = aggregate(data, totalField).value
+      const before = from && !previous?.demo ? aggregate(from, totalField).value : null
       const newCodes = data.rows.filter(row => !from?.rows.some(item => item.code === row.code)).map(row => row.name)
       const gone = from?.rows.filter(row => !data.rows.some(item => item.code === row.code)).map(row => row.name) ?? []
       return { id, source: job.sources?.[id] ?? job.files[id] ?? job.files.workbook, rows: data.rows.length, detailed: data.detail?.filter(row => row.level === 'sls').length, target, before, newCodes, gone, samples: data.rows.slice(0, 3), reported: data.reported }
     })
-    const { data: _data, collection, claim: _claim, lease: _lease, reusedFiles: _reusedFiles, baseSnapshotId: _baseSnapshotId, ...publicJob } = job
+    const { data: _data, collection, claim: _claim, lease: _lease, reusedFiles: _reusedFiles, baseSnapshotId: _baseSnapshotId, assignmentBatch: _assignmentBatch, ...publicJob } = job
     return { ...publicJob, differences, collection: collection?.map(({ date, time, rows }) => ({ date, time, count: rows.length })) }
   }
   private getJob(db: Records, credentials: Credentials, id: string) {
     const job = db.get<ImportJob>('import:' + id) ?? fail(404, 'NOT_FOUND', 'Pekerjaan unggahan tidak ditemukan.')
-    const { user, dashboard } = this.protect(db, credentials, job.dashboardId)
+    const { user, dashboard } = this.protectUpload(db, credentials, job.dashboardId)
     if (job.owner !== user.id && !canManage(db, user, dashboard)) fail(404, 'NOT_FOUND', 'Pekerjaan unggahan tidak ditemukan.')
     return { job, user, dashboard }
   }
@@ -651,26 +841,42 @@ export class Monitoring {
       const proof = db.get<Proof>(proofKey)
       if (!proof || proof.expires <= Date.now() || proof.jobId !== id || proof.userId !== user.id || proof.dashboardId !== dashboard.id || proof.hash !== job.hash || job.hash !== body.hash || (proof.passwordVersion ?? 0) !== (user.passwordVersion ?? 0)) fail(403, 'CONFIRM_REQUIRED', 'Konfirmasi kata sandi untuk pratinjau ini perlu diulang.')
       if (job.warnings.length && !body.reason) fail(422, 'REASON_REQUIRED', 'Tulis alasan untuk menerapkan unggahan dengan peringatan.')
-      const duplicate = dashboard.snapshotIds.map(snapshot => db.get<Snapshot>(snapshotKey(dashboard, snapshot))!).find(item => item.hash === job.hash)
-      if (duplicate) fail(409, 'DUPLICATE_SNAPSHOT', 'Data dengan kondisi dan pemetaan yang sama sudah tersimpan.')
-      const active = dashboard.activeRelease ? db.get<Release>(releaseKey(dashboard, dashboard.activeRelease)) : undefined
-      const snapshot = this.addSnapshot(db, dashboard, { date: job.date, time: job.time }, job.data, job.hash, false, job.collection)
-      if (active && datasetSignature(active.definition) === snapshot.signature) {
-        const release = addRelease(db, dashboard, active.definition, snapshot)
-        if (byCondition(release, active) >= 0) dashboard.activeRelease = release.id
+      const condition = { date: job.date, time: job.time }
+      const batch = job.assignmentBatch
+      if (batch) {
+        const revision = db.get<AssignmentDetails>(assignmentDetailsKey(dashboard.id))?.revision ?? 0
+        checkRevision(revision, batch.expectedRevision)
       }
-      if (!(dashboard.template === 'pes' && Object.hasOwn(job.files, 'auto_1'))) dashboard.mappings = job.mappings
+      let snapshotId: string | undefined
+      if (!batch || Object.hasOwn(job.data, 'assignment')) {
+        const summaryHash = batch?.summaryHash ?? job.hash
+        const duplicate = dashboard.snapshotIds.map(snapshot => db.get<Snapshot>(snapshotKey(dashboard, snapshot))!).find(item => item.hash === summaryHash)
+        if (duplicate && !batch) fail(409, 'DUPLICATE_SNAPSHOT', 'Data dengan kondisi dan pemetaan yang sama sudah tersimpan.')
+        if (duplicate) snapshotId = duplicate.id
+        else {
+          const active = dashboard.activeRelease ? db.get<Release>(releaseKey(dashboard, dashboard.activeRelease)) : undefined
+          const snapshot = this.addSnapshot(db, dashboard, condition, job.data, summaryHash, false, job.collection)
+          snapshotId = snapshot.id
+          if (active && datasetSignature(active.definition) === snapshot.signature) {
+            const release = addRelease(db, dashboard, active.definition, snapshot)
+            if (byCondition(release, active) >= 0) dashboard.activeRelease = release.id
+          }
+          if (!(dashboard.template === 'pes' && Object.hasOwn(job.files, 'auto_1'))) dashboard.mappings = job.mappings
+        }
+      }
+      if (batch) db.put<AssignmentDetails>(assignmentDetailsKey(dashboard.id), { ...condition, rows: batch.rows, revision: batch.expectedRevision + 1 })
       job.status = 'published'
-      job.snapshotId = snapshot.id
+      job.snapshotId = snapshotId
       job.commitKey = body.idempotencyKey
       job.appliedRelease = dashboard.activeRelease
       delete job.data
       delete job.collection
+      delete job.assignmentBatch
       db.put('import:' + id, job)
       db.delete(proofKey)
       putDashboard(db, dashboard)
-      audit(db, user.id, 'import_commit', dashboard, { jobId: id, snapshotId: snapshot.id, reason: body.reason })
-      return { snapshotId: snapshot.id, releaseId: dashboard.activeRelease }
+      audit(db, user.id, 'import_commit', dashboard, { jobId: id, snapshotId, assignmentDetailRows: job.assignmentDetailRows, reason: body.reason })
+      return { snapshotId, releaseId: dashboard.activeRelease }
     })
   }
 
@@ -802,7 +1008,7 @@ export class Monitoring {
     return this.store.write(db => {
       const dashboard = db.list<Dashboard>('dashboard:').find(item => item.slug === slug)
       const grant = dashboard?.grants.find(item => item.mode === 'link' && item.hash === hash(secret) && (!item.expires || item.expires > Date.now()))
-      if (!dashboard?.activeRelease || dashboard.archivedAt || dashboard.visibility !== 'link' || !grant) fail(404, 'NOT_FOUND', 'Tautan tidak berlaku atau sudah dicabut.')
+      if (!dashboard?.activeRelease || dashboard.archivedAt || dashboard.trashedAt || !['link', 'direct'].includes(dashboard.visibility) || !grant) fail(404, 'NOT_FOUND', 'Tautan tidak berlaku atau sudah dicabut.')
       db.put<AccessSession>('share:' + hash(value), { dashboardId: dashboard.id, grantId: grant.id, expires: Math.min(Date.now() + duration, grant.expires ?? Infinity) })
       return { value, slug }
     })
@@ -841,12 +1047,18 @@ export const uploadSchema = z.object({ date: dateSchema, time: timeSchema, mappi
 export const mappingsSchema = z.record(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/), z.object({
   sheet: z.string().trim().max(80).optional(), headerRow: z.number().int().min(1).max(10_000).optional(), stopRow: z.number().int().min(2).max(10_100).optional(),
   jsonPath: z.string().trim().max(160).optional(), region: z.string().trim().max(120).optional(), columns: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/), z.string().trim().min(1).max(120)).optional(),
-}))
+  identityColumns: z.tuple([z.string().trim().min(1).max(120), z.string().trim().min(1).max(120)]).optional(),
+  repair: z.object({ fileHash: z.string().regex(/^[0-9a-f]{64}$/), cells: z.array(z.object({
+    column: z.string().min(1).max(120), location: z.string().min(1).max(275), value: z.string().max(250),
+  })).max(60) }).optional(),
+}).refine(({ region, identityColumns }) => !identityColumns || !region &&
+  identityColumns[0].toLowerCase().replace(/\s+/g, ' ') !== identityColumns[1].toLowerCase().replace(/\s+/g, ' '),
+  { message: 'Pilih dua kolom berbeda untuk kunci gabungan.' }))
 export const templateCatalog = () => Object.entries(templates).map(([id, { name, description, definition }]) => ({ id, name, description, definition }))
 
 const samples = new Map<TemplateId, Record<string, Set<string>>>()
 function sampleSlots(template: TemplateId, data: SnapshotData) {
-  if (template === 'custom') return []
+  if (template !== 'pes' && template !== 'susenas') return []
   const { datasets } = templateDefinition(template)
   const fingerprint = (dataset: Definition['datasets'][number], snapshot: SnapshotData) => hash(JSON.stringify(snapshot[dataset.id].rows.map(row => [row.code, ...dataset.fields.filter(field => !field.formula).map(field => row.values[field.id])]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))))
   if (!samples.has(template)) {

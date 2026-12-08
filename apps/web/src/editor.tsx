@@ -1,12 +1,12 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Pencil, Plus, Redo2, Save, Trash2, Undo2, X } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
-import { activeFields, dashboardThemes, widgetWidths, type CardAggregation, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
+import { ArrowDown, ArrowUp, BarChart3, Check, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
+import { useBlocker, useSearchParams } from 'react-router-dom'
+import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
 import { donutCategoryLimit, groupedBarLimit, singleBarLimit } from '../../../packages/contracts/visualization'
 import { widgetLabels } from '../../../packages/widgets/index'
-import { api, fmt, type DashboardDetail } from './api'
-import { Alert } from './common'
+import { ApiError, api, fmt, type DashboardDetail } from './api'
+import { Alert, useAuth } from './common'
 import { DraftPreview } from './preview'
 import { Select } from './select'
 
@@ -30,10 +30,32 @@ const cardAggOptions: { value: CardAggregation; label: string }[] = [
 const units: Record<Field['unit'], string> = { count: 'Hitungan bulat', number: 'Angka', percent: 'Persentase', category: 'Kategori', datetime: 'Tanggal & jam' }
 const widthLabels: Record<Widget['width'], string> = { quarter: 'Seperempat', third: 'Sepertiga', half: 'Setengah', 'two-thirds': 'Dua pertiga', full: 'Penuh' }
 const themeLabels: Record<Definition['theme'], string> = { teal: 'Biru BPS', blue: 'Biru Gelap BPS', plum: 'Hijau Wilayah', economy: 'Sensus Ekonomi', slate: 'Abu Netral' }
+const heroArtLabels: Record<(typeof heroArts)[number], string> = {
+  none: 'Polos', geometric: 'Geometris', economy: 'Ekonomi', agriculture: 'Pertanian', population: 'Kependudukan', statistics: 'Statistik',
+}
+const primaryWidgets = [
+  { type: 'table', icon: Table2 }, { type: 'bars', icon: BarChart3 },
+  { type: 'progress', icon: Target }, { type: 'kpi', icon: PanelTop },
+] as const
+
+type CanvasDrag = { kind: 'move'; id: string } | { kind: 'add'; type: Widget['type']; dataset: string; field?: string }
+
+function paletteFields(dataset: Definition['datasets'][number], type: Widget['type']) {
+  return activeFields(dataset).filter(field => field.public && (type === 'table' || (type === 'donut' ? field.unit === 'count' : isNumericUnit(field.unit))))
+}
+
 function identity(prefix: string) { return `${prefix}_${crypto.randomUUID().slice(0, 8)}` }
 
 export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: DashboardDetail; onUpdate: () => void; onPendingChange: (pending: boolean) => void; active: boolean }) {
   const [query, setQuery] = useSearchParams()
+  const { user } = useAuth()
+  const recoveryKey = `pansus:draf:${user?.id}:${detail.id}`
+  const [recovery, setRecovery] = useState<{ draft: Definition; revision: number } | null>(() => {
+    try {
+      const entry = JSON.parse(localStorage.getItem(recoveryKey) ?? 'null')
+      return entry?.draft && JSON.stringify(entry.draft) !== JSON.stringify(detail.draft) ? entry : null
+    } catch { return null }
+  })
   const [draft, setDraft] = useState(detail.draft)
   const [revision, setRevision] = useState(detail.draftRevision)
   const [past, setPast] = useState<Definition[]>([])
@@ -41,34 +63,56 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
   const [saved, setSaved] = useState(JSON.stringify(detail.draft))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [manualSave, setManualSave] = useState(false)
+  const [conflict, setConflict] = useState(false)
   const [newField, setNewField] = useState<string>()
   const [editingWidget, setEditingWidget] = useState<string>()
+  const [paletteSource, setPaletteSource] = useState<string>()
+  const [dragging, setDragging] = useState(false)
+  const [dropTarget, setDropTarget] = useState<string>()
+  const dragItem = useRef<CanvasDrag | null>(null)
+  const settings = useRef<HTMLElement>(null)
+  const selectedWidget = draft.widgets.find(widget => widget.id === editingWidget)
+  const paletteDataset = draft.datasets.find(source => source.id === paletteSource) ?? draft.datasets[0]
+  const fieldPalette = activeFields(paletteDataset).filter(field => field.public)
+  const atLimit = draft.widgets.length >= 24
   const section = query.get('section') ?? 'details'
   const dataset = draft.datasets.find(item => item.id === query.get('source')) ?? draft.datasets[0]
   const [compactView, setCompactView] = useState<'edit' | 'preview'>('edit')
   const deferredDraft = useDeferredValue(draft)
   const inFlight = useRef(false)
   const dirty = JSON.stringify(draft) !== saved
-  const status = busy ? 'Menyimpan…' : error ? 'Perubahan perlu ditinjau' : dirty ? 'Perubahan belum disimpan' : 'Semua perubahan tersimpan'
+  const status = busy ? 'Menyimpan…' : error ? 'Gagal menyimpan draf' : dirty ? 'Perubahan belum disimpan' : 'Semua perubahan tersimpan'
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty || busy
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    dirtyRef.current && currentLocation.pathname !== nextLocation.pathname)
+  const leaveDialog = useRef<HTMLDialogElement>(null)
+  const lastRecovery = useRef<string | null>(null)
   const updateRef = useRef(onUpdate)
   updateRef.current = onUpdate
 
   const save = useCallback(async () => {
-    if (!dirty || inFlight.current) return
+    if (!dirty || conflict || inFlight.current) return
     inFlight.current = true
     setBusy(true); setError('')
     try {
       const result = await api<{ draftRevision: number; definition: Definition }>(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition: draft, expectedRevision: revision })
-      setSaved(JSON.stringify(draft)); setRevision(result.draftRevision); updateRef.current()
-    } catch (error) { setError((error as Error).message) }
+      setManualSave(false); setSaved(JSON.stringify(draft)); setRevision(result.draftRevision); updateRef.current()
+    } catch (failure) {
+      const revisionChanged = failure instanceof ApiError && failure.code === 'REVISION_CONFLICT'
+      setConflict(revisionChanged)
+      setError((failure as Error).message)
+      if (revisionChanged) updateRef.current()
+    }
     finally { inFlight.current = false; setBusy(false) }
-  }, [detail.id, draft, revision, dirty])
+  }, [detail.id, draft, revision, dirty, conflict])
 
   useEffect(() => {
-    if (!dirty) return
+    if (!dirty || busy || error || conflict || manualSave) return
     const timer = window.setTimeout(save, 1200)
     return () => window.clearTimeout(timer)
-  }, [save, dirty])
+  }, [save, dirty, busy, error, conflict, manualSave])
 
   useEffect(() => {
     if (dirty || busy || detail.draftRevision <= revision) return
@@ -79,7 +123,41 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     setFuture([])
   }, [busy, detail.draft, detail.draftRevision, dirty, revision])
 
-  useEffect(() => { onPendingChange(dirty || busy) }, [onPendingChange, dirty, busy])
+  useLayoutEffect(() => { onPendingChange(dirty || busy) }, [onPendingChange, dirty, busy])
+  useLayoutEffect(() => {
+    try {
+      if (dirty) {
+        lastRecovery.current = JSON.stringify({ draft, revision })
+        localStorage.setItem(recoveryKey, lastRecovery.current)
+      } else if (!recovery && lastRecovery.current && localStorage.getItem(recoveryKey) === lastRecovery.current) {
+        localStorage.removeItem(recoveryKey)
+        lastRecovery.current = null
+      }
+    } catch { /* Penyimpanan lokal dapat dinonaktifkan oleh browser. */ }
+  }, [dirty, draft, revision, recoveryKey, recovery])
+  useEffect(() => {
+    if (!dirty && !busy) return
+    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [dirty, busy])
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    if (!dirty && !busy) blocker.proceed()
+    else if (!busy && !error && !conflict && !manualSave) void save()
+  }, [blocker, dirty, busy, error, conflict, manualSave, save])
+  useEffect(() => {
+    const dialog = leaveDialog.current
+    if (blocker.state === 'blocked' && (error || manualSave) && !busy && !dialog?.open) dialog?.showModal()
+    else if (blocker.state !== 'blocked' && dialog?.open) dialog.close()
+  }, [blocker.state, error, busy, manualSave])
+
+  function discardRecovery() {
+    try {
+      if (!lastRecovery.current || localStorage.getItem(recoveryKey) === lastRecovery.current) localStorage.removeItem(recoveryKey)
+    } catch { /* Penyimpanan lokal dapat dinonaktifkan oleh browser. */ }
+    setRecovery(null)
+  }
 
   function setSection(next: string) {
     setNewField(undefined)
@@ -94,40 +172,122 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, fields } : item) })
   }
   function change(next: Definition) {
-    setPast(current => [...current.slice(-79), draft]); setFuture([]); setDraft(next); setError('')
+    setPast(current => [...current.slice(-79), draft]); setFuture([]); setDraft(next); if (!conflict) setError('')
   }
   function undo() {
     const next = past.at(-1)
     if (!next) return
-    setFuture(current => [draft, ...current]); setPast(current => current.slice(0, -1)); setDraft(next); setError('')
+    setFuture(current => [draft, ...current]); setPast(current => current.slice(0, -1)); setDraft(next); if (!conflict) setError('')
   }
   function redo() {
     if (!future[0]) return
-    setPast(current => [...current, draft]); setDraft(future[0]); setFuture(current => current.slice(1)); setError('')
+    setPast(current => [...current, draft]); setDraft(future[0]); setFuture(current => current.slice(1)); if (!conflict) setError('')
   }
   const setWidget = (id: string, next: Widget) => change({ ...draft, widgets: draft.widgets.map(widget => widget.id === id ? next : widget) })
-  function addWidget(type: Widget['type']) {
-    const dataset = draft.datasets[0]
-    const fields = activeFields(dataset).filter(field => field.public && (isNumericUnit(field.unit) || type === 'table' && field.unit === 'datetime'))
-    const width: Widget['width'] = type === 'table' ? 'full' : type === 'progress' || type === 'kpi' ? 'third' : 'half'
-    const id = identity('widget')
-    const base = { id, title: widgetLabels[type], type, version: 1 as const, width }
-    if (type === 'link' || type === 'schedule' || type === 'text') {
-      change({ ...draft, widgets: [...draft.widgets, { ...base, dataset: type === 'text' ? dataset.id : undefined }] })
-      setEditingWidget(id)
-      return
-    }
-    change({ ...draft, widgets: [...draft.widgets, { ...base, dataset: dataset.id, field: fields[0]?.id, fields: type === 'table' || type === 'donut' ? fields.slice(0, 3).map(field => field.id) : undefined, provinceFooter: type === 'table' ? { enabled: true, rules: {} } : undefined }] })
+  function openSettings(id: string) {
     setEditingWidget(id)
+    setCompactView('edit')
+    requestAnimationFrame(() => settings.current?.focus({ preventScroll: false }))
   }
-  function reorder(index: number, direction: number) {
+  function insertWidget(item: Extract<CanvasDrag, { kind: 'add' }>, before?: string) {
+    if (atLimit) return
+    const source = draft.datasets.find(dataset => dataset.id === item.dataset)
+    if (!source) return
+    const fields = paletteFields(source, item.type)
+    const field = item.field ? fields.find(field => field.id === item.field) : fields[0]
+    const width: Widget['width'] = item.type === 'table' ? 'full' : item.type === 'progress' || item.type === 'kpi' ? 'third' : 'half'
+    const id = identity('widget')
+    const title = item.field && field ? field.label : item.type === 'table' ? (source.grain === 'person' ? 'Tabel petugas' : `Tabel ${source.label}`) : widgetLabels[item.type]
+    const base = { id, title: title.slice(0, 100), type: item.type, version: 1 as const, width }
+    let next: Widget
+    if (item.type === 'link' || item.type === 'schedule' || item.type === 'text') {
+      next = { ...base, dataset: item.type === 'text' ? source.id : undefined }
+    } else {
+      if (!field) return
+      next = { ...base, dataset: source.id }
+      if (item.type === 'table' || item.type === 'donut') next.fields = (item.field ? [field] : fields.slice(0, 3)).map(field => field.id)
+      else next.field = field.id
+      if (item.type === 'table' && source.grain !== 'person') next.provinceFooter = { enabled: true, rules: {} }
+    }
     const items = [...draft.widgets]
-    const target = index + direction
-    if (target < 0 || target >= items.length) return
-    ;[items[index], items[target]] = [items[target], items[index]]
+    const index = before ? items.findIndex(widget => widget.id === before) : items.length
+    if (index < 0) return
+    items.splice(index, 0, next)
     change({ ...draft, widgets: items })
+    openSettings(id)
   }
-  return <div className="design-workspace" data-view={compactView}>
+  function moveWidget(id: string, before?: string) {
+    if (id === before) return
+    const widget = draft.widgets.find(item => item.id === id)
+    if (!widget) return
+    const items = draft.widgets.filter(item => item.id !== id)
+    const target = before ? items.findIndex(item => item.id === before) : items.length
+    if (target < 0) return
+    items.splice(target, 0, widget)
+    if (items.some((item, index) => item !== draft.widgets[index])) change({ ...draft, widgets: items })
+  }
+  function startDrag(event: DragEvent<HTMLButtonElement>, item: CanvasDrag) {
+    event.dataTransfer.setData('application/x-pansus-widget', item.kind)
+    event.dataTransfer.effectAllowed = item.kind === 'move' ? 'move' : 'copy'
+    dragItem.current = item
+    setDragging(true)
+  }
+  function endDrag() {
+    dragItem.current = null
+    setDragging(false)
+    setDropTarget(undefined)
+  }
+  function dropZone(before?: string) {
+    const target = before ?? 'end'
+    return {
+      onDragOver: (event: DragEvent<HTMLElement>) => {
+        if (!dragItem.current) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = dragItem.current.kind === 'move' ? 'move' : 'copy'
+        setDropTarget(target)
+      },
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
+        const related = event.relatedTarget
+        if (!(related instanceof Node) || !event.currentTarget.contains(related)) setDropTarget(current => current === target ? undefined : current)
+      },
+      onDrop: (event: DragEvent<HTMLElement>) => {
+        const item = dragItem.current
+        if (!item) return
+        event.preventDefault()
+        if (item.kind === 'add') insertWidget(item, before)
+        else moveWidget(item.id, before)
+        endDrag()
+      },
+    }
+  }
+  const layout = section === 'widgets' ? {
+    drop: (widget: Widget) => ({ 'data-drop': dropTarget === widget.id || undefined, ...dropZone(widget.id) }),
+    before: (widget: Widget) => {
+      const index = draft.widgets.findIndex(item => item.id === widget.id)
+      const selected = widget.id === editingWidget
+      return <div className="canvas-widget-tools" data-selected={selected || undefined}>
+        <button type="button" className="canvas-grip" draggable aria-label={`Pilih atau seret ${widget.title}`} aria-pressed={selected}
+          onDragStart={event => startDrag(event, { kind: 'move', id: widget.id })} onDragEnd={endDrag} onClick={() => openSettings(widget.id)}><GripVertical size={16} aria-hidden="true" /><span>{widget.title}</span></button>
+        <button type="button" className="icon-button compact-icon" aria-label={`Pindah ${widget.title} ke atas`} disabled={index <= 0}
+          onClick={() => moveWidget(widget.id, draft.widgets[index - 1]?.id)}><ArrowUp size={14} /></button>
+        <button type="button" className="icon-button compact-icon" aria-label={`Pindah ${widget.title} ke bawah`} disabled={index < 0 || index === draft.widgets.length - 1}
+          onClick={() => moveWidget(widget.id, draft.widgets[index + 2]?.id)}><ArrowDown size={14} /></button>
+      </div>
+    },
+    end: <div className="canvas-insert" role="region" aria-label="Area tambah komponen" data-drop={dropTarget === 'end' || undefined} {...dropZone()}>
+      {draft.widgets.length ? 'Lepas di sini untuk menaruh di akhir' : 'Seret atau pilih komponen untuk memulai'}
+    </div>,
+  } : undefined
+  function paletteButton(type: Widget['type'], label: string, icon: React.ReactNode, field?: string) {
+    const publicFields = paletteFields(paletteDataset, type)
+    const needsFields = type !== 'link' && type !== 'schedule' && type !== 'text'
+    const disabled = atLimit || needsFields && !publicFields.length
+    const item = { kind: 'add', type, dataset: paletteDataset.id, field } as const
+    return <button key={field ?? type} type="button" className="button canvas-palette-button" disabled={disabled}
+      draggable={!disabled} onDragStart={event => startDrag(event, item)} onDragEnd={endDrag} onClick={() => insertWidget(item)}
+      title={disabled && !atLimit ? 'Sumber ini belum memiliki kolom publik yang sesuai' : undefined}>{icon}<span>{label}</span><Plus size={14} aria-hidden="true" /></button>
+  }
+  return <div className="design-workspace" data-view={compactView} data-dragging={dragging || undefined}>
     <div className="design-view-control segmented" aria-label="Tampilan perancangan">
       <button type="button" aria-pressed={compactView === 'edit'} className={compactView === 'edit' ? 'selected' : ''} onClick={() => setCompactView('edit')}>Editor</button>
       <button type="button" aria-pressed={compactView === 'preview'} className={compactView === 'preview' ? 'selected' : ''} onClick={() => setCompactView('preview')}>Pratinjau langsung</button>
@@ -136,8 +296,25 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     <section className="panel studio-panel design-editor">
     <div className="page-heading compact-heading"><div><h2>Editor dashboard</h2><p role="status">{status}</p></div><div className="actions">
       <button type="button" className="icon-button" aria-label="Batalkan perubahan terakhir" disabled={!past.length} onClick={undo}><Undo2 size={18} /></button><button type="button" className="icon-button" aria-label="Ulangi perubahan terakhir" disabled={!future.length} onClick={redo}><Redo2 size={18} /></button>
-      <button type="button" className="button primary" disabled={!dirty || busy} onClick={save}><Save size={16} /> Simpan draf</button></div></div>
-    {error && <Alert>{error}</Alert>}
+      <button type="button" className="button primary" disabled={!dirty || busy || conflict} onClick={save}><Save size={16} /> Simpan draf</button></div></div>
+    {error && <Alert>{error}{conflict && <button type="button" className="text-button" onClick={() => {
+      setRecovery({ draft, revision }); setDraft(detail.draft); setSaved(JSON.stringify(detail.draft))
+      setRevision(detail.draftRevision); setError(''); setConflict(false); setPast([]); setFuture([])
+    }}>Muat draf terbaru</button>}</Alert>}
+    {recovery && <Alert tone="info">Ada edit dari sesi sebelumnya. {recovery.revision !== detail.draftRevision && 'Versi server telah berubah. Periksa pratinjau sebelum menyimpan pemulihan.'}
+      <div className="actions">
+        <button type="button" className="button" onClick={() => { setManualSave(recovery.revision !== detail.draftRevision); setDraft(recovery.draft); setRecovery(null) }}>Pulihkan edit lokal</button>
+        <button type="button" className="button subtle" onClick={discardRecovery}>Buang edit lokal</button>
+      </div>
+    </Alert>}
+    <dialog className="csv-progress-dialog" ref={leaveDialog} aria-labelledby="leave-editor-title" onCancel={event => { event.preventDefault(); if (blocker.state === 'blocked') blocker.reset() }}>
+      <div className="form-stack"><h2 id="leave-editor-title">Draf belum tersimpan</h2><p>{error || 'Tinjau dan simpan hasil pemulihan sebelum keluar.'}</p>
+        <div className="actions">
+          <button type="button" className="button primary" onClick={() => { if (blocker.state === 'blocked') blocker.reset() }}>Tetap mengedit</button>
+          <button type="button" className="button" onClick={() => { discardRecovery(); if (blocker.state === 'blocked') blocker.proceed() }}>Buang perubahan</button>
+        </div>
+      </div>
+    </dialog>
     <div className="segmented" aria-label="Bagian editor"><button type="button" aria-pressed={section === 'details'} className={section === 'details' ? 'selected' : ''} onClick={() => setSection('details')}>Keterangan umum</button><button type="button" aria-pressed={section === 'fields'} className={section === 'fields' ? 'selected' : ''} onClick={() => setSection('fields')}>Kolom data</button><button type="button" aria-pressed={section === 'widgets'} className={section === 'widgets' ? 'selected' : ''} onClick={() => setSection('widgets')}>Komponen</button></div>
     {section === 'details' && <section className="form-stack" aria-label="Keterangan umum">
       <label>Judul kegiatan<input value={draft.title} maxLength={100} onChange={event => change({ ...draft, title: event.target.value })} /></label>
@@ -152,6 +329,13 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
           <span className="theme-option-label">{themeLabels[theme]}{draft.theme === theme && <Check size={15} aria-hidden="true" />}</span>
         </label>)}</div>
       </fieldset>
+      <fieldset className="theme-picker">
+        <legend>Ilustrasi vektor header (opsional)</legend>
+        <div className="hero-art-options">{heroArts.map(art => <label className="theme-option" key={art}>
+          <input type="radio" name="dashboard-hero-art" value={art} checked={(draft.heroArt ?? 'geometric') === art} onChange={() => change({ ...draft, heroArt: art })} />
+          <span className="theme-option-label">{heroArtLabels[art]}{(draft.heroArt ?? 'geometric') === art && <Check size={15} aria-hidden="true" />}</span>
+        </label>)}</div>
+      </fieldset>
     </section>}
     {section === 'fields' && <section className="form-stack" aria-label="Kolom data">
       {draft.datasets.length > 1 && <label>Sumber data<Select value={dataset.id} options={draft.datasets.map(item => ({ value: item.id, label: item.label }))} onChange={value => {
@@ -159,7 +343,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         setQuery({ tab: 'editor', section: 'fields', source: value }, { replace: true })
       }} /></label>}
       {detail.template === 'custom' && <label>Nama sumber<input value={dataset.label} maxLength={100} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, label: event.target.value } : item) })} /></label>}
-      {detail.template === 'custom' && !dataset.join && <label>Satu baris mewakili<Select value={dataset.grain} options={[{ value: 'district', label: 'Kabupaten atau kota' }, { value: 'person', label: 'Satu orang' }]} onChange={value => {
+      {detail.template === 'custom' && !dataset.join && <label>Satu baris mewakili<Select value={dataset.grain} options={observationGrains.map(grain => ({ value: grain, label: observationLabels[grain] }))} onChange={value => {
         const grain = value as typeof dataset.grain
         change({
           ...draft,
@@ -177,54 +361,46 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         updateFields(dataset.fields.filter(value => value.id !== field.id))
       }} />)}
     </section>}
-    {section === 'widgets' && <div className="form-stack">
-      <div className="table-scroll component-table-wrap" role="region" aria-label="Daftar komponen dashboard">
-        <table className="component-table">
-          <thead><tr><th scope="col">Komponen</th><th scope="col">Lebar</th><th scope="col">Aksi</th></tr></thead>
-          <tbody>
-            {draft.widgets.map((widget, index) => {
-              const selected = editingWidget === widget.id
-              const typeLabel = widget.type === 'table' && draft.datasets.find(d => d.id === widget.dataset)?.grain === 'person' ? 'Tabel petugas' : widgetLabels[widget.type]
-              return <tr key={widget.id} className={selected ? 'selected-row' : undefined}>
-                <th scope="row">
-                  <div className="component-row-title"><b>{widget.title}</b><span className="pill">{typeLabel}</span></div>
-                </th>
-                <td>{widthLabels[widget.width]}</td>
-                <td>
-                  <div className="component-row-actions">
-                    <button type="button" className="icon-button compact-icon" aria-label={`Pindah ${widget.title} ke atas`} title="Pindah ke atas" onClick={() => reorder(index, -1)} disabled={!index}><ArrowUp size={14} /></button>
-                    <button type="button" className="icon-button compact-icon" aria-label={`Pindah ${widget.title} ke bawah`} title="Pindah ke bawah" onClick={() => reorder(index, 1)} disabled={index === draft.widgets.length - 1}><ArrowDown size={14} /></button>
-                    <button type="button" className={selected ? 'button primary compact-btn' : 'button subtle compact-btn'} aria-expanded={selected} onClick={() => setEditingWidget(selected ? undefined : widget.id)}><Pencil size={13} /> {selected ? 'Tutup' : 'Edit'}</button>
-                    <button type="button" className="icon-button compact-icon danger-text" aria-label={`Hapus ${widget.title}`} title="Hapus komponen" onClick={() => {
-                      if (selected) setEditingWidget(undefined)
-                      change({ ...draft, widgets: draft.widgets.filter(item => item.id !== widget.id) })
-                    }}><Trash2 size={14} /></button>
-                  </div>
-                </td>
-              </tr>
-            })}
-            {!draft.widgets.length && <tr><td colSpan={3} className="empty-inline">Belum ada komponen. Tambahkan komponen di bawah.</td></tr>}
-          </tbody>
-        </table>
+    {section === 'widgets' && <div className="form-stack canvas-sidebar">
+      <div className="canvas-palette form-stack">
+        {draft.datasets.length > 1 && <label>Sumber komponen<Select value={paletteDataset.id} options={draft.datasets.map(item => ({ value: item.id, label: item.label }))} onChange={setPaletteSource} /></label>}
+        <div><h3>Tambah komponen</h3><p className="muted-text">Seret ke kanvas atau klik untuk menambah. Seret pegangan untuk mengubah urutan.</p></div>
+        <div className="canvas-palette-grid">{primaryWidgets.map(({type, icon: Icon}) => paletteButton(type, widgetLabels[type], <Icon size={16} aria-hidden="true" />))}</div>
+        {fieldPalette.length > 0 && <details><summary>Kolom dari {paletteDataset.label}</summary>
+          <div className="canvas-field-list">{fieldPalette.map(field => paletteButton(isNumericUnit(field.unit) ? 'kpi' : 'table', field.label, <GripVertical size={14} aria-hidden="true" />, field.id))}</div>
+        </details>}
+        <details><summary>Komponen lain</summary>
+          <div className="canvas-palette-grid">{(['donut', 'text', 'schedule', 'link'] as const).map(type => paletteButton(type, widgetLabels[type], null))}</div>
+        </details>
+        {!fieldPalette.length && <button type="button" className="text-button" onClick={() => setSection('fields')}>Atur kolom data</button>}
+        {atLimit && <p className="muted-text">Batas 24 komponen tercapai.</p>}
       </div>
-      {(() => {
-        const current = draft.widgets.find(widget => widget.id === editingWidget)
-        if (!current) return null
-        return <section className="component-editor-panel form-stack" aria-label={`Edit ${current.title}`}>
-          <div className="component-editor-header">
-            <div><h3>Edit komponen: {current.title}</h3><p className="muted-text">{widgetLabels[current.type]}</p></div>
-            <button type="button" className="button subtle compact-btn" onClick={() => setEditingWidget(undefined)}><X size={14} /> Tutup</button>
+      {selectedWidget && <section ref={settings} tabIndex={-1} className="component-editor-panel form-stack" aria-label={`Edit ${selectedWidget.title}`}>
+        <div className="component-editor-header">
+          <div><h3>{selectedWidget.title}</h3><p className="muted-text">{widgetLabels[selectedWidget.type]}</p></div>
+          <div className="actions">
+            <button type="button" className="icon-button compact-icon danger-text" aria-label={`Hapus ${selectedWidget.title}`} onClick={() => {
+              change({ ...draft, widgets: draft.widgets.filter(item => item.id !== editingWidget) })
+              setEditingWidget(undefined)
+            }}><Trash2 size={15} aria-hidden="true" /></button>
+            <button type="button" className="icon-button compact-icon" aria-label="Tutup pengaturan komponen" onClick={() => setEditingWidget(undefined)}><X size={15} aria-hidden="true" /></button>
           </div>
-          <WidgetEditor widget={current} definition={draft} rows={detail.preview?.data[current.dataset ?? '']?.rows.length} onChange={next => setWidget(current.id, next)} />
-        </section>
-      })()}
-      <div className="add-widget"><span>Tambah komponen</span><div className="actions">{(Object.keys(widgetLabels) as Widget['type'][]).map(type => <button key={type} type="button" className="button" disabled={draft.widgets.length >= 24} onClick={() => addWidget(type)}><Plus size={15} /> {widgetLabels[type]}</button>)}</div></div>
+        </div>
+        <WidgetEditor key={selectedWidget.id} widget={selectedWidget} definition={draft} rows={detail.preview?.data[selectedWidget.dataset ?? '']?.rows.length} onChange={next => setWidget(selectedWidget.id, next)} />
+      </section>}
+      <details className="canvas-touch-list"><summary>Urutan komponen</summary>
+        <ol>{draft.widgets.map((widget, index) => <li key={widget.id}>
+          <button type="button" className="button" onClick={() => openSettings(widget.id)}><Pencil size={14} aria-hidden="true" />{widget.title}</button>
+          <button type="button" className="icon-button" aria-label={`Pindah ${widget.title} ke atas`} disabled={!index} onClick={() => moveWidget(widget.id, draft.widgets[index - 1]?.id)}><ArrowUp size={14} /></button>
+          <button type="button" className="icon-button" aria-label={`Pindah ${widget.title} ke bawah`} disabled={index === draft.widgets.length - 1} onClick={() => moveWidget(widget.id, draft.widgets[index + 2]?.id)}><ArrowDown size={14} /></button>
+        </li>)}</ol>
+      </details>
     </div>}
     </section>
     {active && <section className="design-preview" aria-labelledby="live-preview-title">
-      <div className="design-preview-heading"><h2 id="live-preview-title">Pratinjau langsung</h2></div>
+      <div className="design-preview-heading"><h2 id="live-preview-title">{layout ? 'Kanvas dashboard' : 'Pratinjau langsung'}</h2></div>
       <div className="design-preview-body" tabIndex={0} role="region" aria-label="Isi pratinjau dashboard">
-        <DraftPreview detail={detail} draft={deferredDraft} inline />
+        <DraftPreview detail={detail} draft={layout ? draft : deferredDraft} inline layout={layout} />
       </div>
     </section>}
     </div>

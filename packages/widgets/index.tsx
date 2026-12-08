@@ -4,27 +4,102 @@ import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, Che
 import type { CollectionReport, DataRow, Dataset, Field, Report, Value, Widget } from '../contracts/index'
 import { formatDateTime } from '../contracts/datetime'
 import { groupedBarLimit, singleBarLimit } from '../contracts/visualization'
-import { aggregate, delta, evaluateCardFormula, indicator, interpolateTemplate, previousDay, progressBand, progressBands, sortRows, weightedTarget, type ProgressBand } from '../metrics/index'
+import { aggregate, delta, evaluateCardFormula, indicator, interpolateTemplate, previousDay, progressBand, progressBands, progressRate, sortRows, weightedTarget, type ProgressBand } from '../metrics/index'
 import { pesPace, pesRegions } from '../../templates/regions'
 import { api, conditionDate, fmt, pct, type Sorts } from '../../apps/web/src/api'
+import { villageGroups } from './village-groups'
 
 const stateColors = ['var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))', 'var(--report-series-2, var(--bps-green))', 'var(--report-accent, var(--brand))', 'var(--report-deep, var(--brand-dark))']
 const barColors = ['var(--report-accent, var(--brand))', 'var(--report-series-2, var(--bps-green))', 'var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))']
 const empty = { rows: [] }
+const rowLabels = {
+  district: { entity: 'wilayah', rowHeader: 'Kabupaten / Kota', emptyMessage: 'Data wilayah belum tersedia.' },
+  subdistrict: { entity: 'kecamatan', rowHeader: 'Kecamatan', emptyMessage: 'Data kecamatan belum tersedia.' },
+  village: { entity: 'desa/kelurahan', rowHeader: 'Desa / Kelurahan', emptyMessage: 'Data desa atau kelurahan belum tersedia.' },
+  sls: { entity: 'SLS', rowHeader: 'Kode SLS', emptyMessage: 'Data SLS belum tersedia.' },
+  record: { entity: 'observasi', rowHeader: 'Identitas', emptyMessage: 'Data observasi belum tersedia.' },
+  person: { entity: 'petugas', rowHeader: 'Nama atau kode petugas', emptyMessage: 'Data petugas belum tersedia.' },
+  sub_sls: { entity: 'Sub-SLS', rowHeader: 'Kode Sub-SLS', emptyMessage: 'Data Sub-SLS belum tersedia.' },
+}
 function shown(value: Value | undefined, unit?: Field['unit']) {
   if (unit === 'datetime' && typeof value === 'string') return formatDateTime(value)
   return value == null ? '—' : typeof value === 'number' ? unit === 'percent' ? pct.format(value) : fmt.format(value) : value
 }
 const metricTypes = new Set(['progress', 'kpi'])
 const fieldLabel = (dataset: Dataset, id: string) => dataset.fields.find(field => field.id === id)?.label ?? id
+const bandKeys: ProgressBand[] = ['zero', 'low', 'medium', 'complete', 'unknown']
+const bandCounts = (): Record<ProgressBand, number> => ({ complete: 0, medium: 0, low: 0, zero: 0, unknown: 0 })
 
 export const widgetLabels: Record<Widget['type'], string> = {
   progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', schedule: 'Kartu jadwal', link: 'Kartu tautan',
 }
 
+function HeroArt({ art }: { art?: Report['definition']['heroArt'] }) {
+  const mode = art ?? 'geometric'
+  if (mode === 'none') return null
+  return <div className={`hero-art hero-art-${mode}`} aria-hidden="true">
+    {mode === 'geometric' && <svg viewBox="0 0 320 180" fill="none">
+      <circle className="art-float-slow" cx="255" cy="45" r="56" stroke="currentColor" strokeOpacity=".16" strokeWidth="1.5" />
+      <circle className="art-float" cx="255" cy="45" r="32" fill="currentColor" fillOpacity=".08" />
+      <rect className="art-float-delay" x="155" y="102" width="44" height="44" rx="10" stroke="currentColor" strokeOpacity=".18" strokeWidth="1.5" transform="rotate(14 155 102)" />
+      <path d="M90 155 L145 110 L195 130 L265 72 L308 92" stroke="currentColor" strokeOpacity=".24" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle className="art-pulse" cx="265" cy="72" r="5" fill="currentColor" fillOpacity=".55" />
+      <circle cx="145" cy="110" r="4" fill="currentColor" fillOpacity=".35" />
+    </svg>}
+    {mode === 'economy' && <svg viewBox="0 0 320 180" fill="none">
+      <g className="art-float-slow" stroke="currentColor" strokeOpacity=".22" strokeWidth="1.5">
+        <rect x="132" y="112" width="24" height="54" rx="5" fill="currentColor" fillOpacity=".12" />
+        <rect x="166" y="88" width="24" height="78" rx="5" fill="currentColor" fillOpacity=".16" />
+        <rect x="200" y="66" width="24" height="100" rx="5" fill="currentColor" fillOpacity=".2" />
+        <rect x="234" y="42" width="24" height="124" rx="5" fill="currentColor" fillOpacity=".26" />
+      </g>
+      <path className="art-float" d="M118 118 C156 106, 186 78, 258 32" stroke="currentColor" strokeOpacity=".5" strokeWidth="2.5" strokeLinecap="round" />
+      <path d="M246 31 L260 31 L258 45" stroke="currentColor" strokeOpacity=".5" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle className="art-pulse" cx="282" cy="118" r="22" fill="currentColor" fillOpacity=".1" stroke="currentColor" strokeOpacity=".25" strokeWidth="1.5" />
+      <path d="M276 118 H288 M282 111 V125" stroke="currentColor" strokeOpacity=".45" strokeWidth="2" strokeLinecap="round" />
+    </svg>}
+    {mode === 'agriculture' && <svg viewBox="0 0 320 180" fill="none">
+      <circle className="art-pulse" cx="262" cy="46" r="24" fill="currentColor" fillOpacity=".16" />
+      <circle cx="262" cy="46" r="38" stroke="currentColor" strokeOpacity=".12" strokeWidth="1.5" strokeDasharray="4 6" />
+      <path d="M88 164 C140 120, 210 122, 316 156" stroke="currentColor" strokeOpacity=".22" strokeWidth="2" fill="currentColor" fillOpacity=".07" />
+      <path d="M120 170 C176 136, 238 140, 318 172" stroke="currentColor" strokeOpacity=".18" strokeWidth="1.5" />
+      <g className="art-float-slow" stroke="currentColor" strokeOpacity=".42" strokeWidth="2" strokeLinecap="round">
+        <path d="M196 154 C196 112, 206 88, 224 66" />
+        <path d="M202 122 C188 116, 182 104, 186 92 C198 96, 204 108, 202 122Z" fill="currentColor" fillOpacity=".16" />
+        <path d="M210 102 C226 96, 236 104, 234 118 C220 118, 212 112, 210 102Z" fill="currentColor" fillOpacity=".16" />
+        <path d="M216 82 C204 76, 200 66, 206 56 C216 62, 220 72, 216 82Z" fill="currentColor" fillOpacity=".2" />
+      </g>
+    </svg>}
+    {mode === 'population' && <svg viewBox="0 0 320 180" fill="none">
+      <path className="art-float-slow" d="M135 128 C172 86, 228 84, 272 116" stroke="currentColor" strokeOpacity=".2" strokeWidth="1.5" strokeDasharray="4 5" />
+      <g className="art-float" fill="currentColor" fillOpacity=".18" stroke="currentColor" strokeOpacity=".34" strokeWidth="1.5">
+        <circle cx="212" cy="68" r="16" />
+        <path d="M182 124 C182 104, 195 92, 212 92 C229 92, 242 104, 242 124" strokeLinecap="round" />
+      </g>
+      <g className="art-float-delay" fill="currentColor" fillOpacity=".12" stroke="currentColor" strokeOpacity=".26" strokeWidth="1.5">
+        <circle cx="154" cy="86" r="12" />
+        <path d="M132 132 C132 116, 142 106, 154 106 C166 106, 176 116, 176 132" strokeLinecap="round" />
+        <circle cx="270" cy="86" r="12" />
+        <path d="M248 132 C248 116, 258 106, 270 106 C282 106, 292 116, 292 132" strokeLinecap="round" />
+      </g>
+    </svg>}
+    {mode === 'statistics' && <svg viewBox="0 0 320 180" fill="none">
+      <g className="art-float-slow" stroke="currentColor" strokeOpacity=".15" strokeWidth="1">
+        <line x1="110" y1="45" x2="298" y2="45" /><line x1="110" y1="85" x2="298" y2="85" /><line x1="110" y1="125" x2="298" y2="125" />
+      </g>
+      <path className="art-float" d="M112 138 C142 132, 152 84, 184 92 C214 100, 224 48, 256 58 C276 64, 286 38, 298 32" stroke="currentColor" strokeOpacity=".48" strokeWidth="2.5" strokeLinecap="round" />
+      <circle className="art-pulse" cx="184" cy="92" r="5" fill="currentColor" fillOpacity=".5" />
+      <circle className="art-pulse" cx="256" cy="58" r="6" fill="currentColor" fillOpacity=".6" />
+      <rect className="art-float-delay" x="234" y="100" width="56" height="44" rx="8" fill="currentColor" fillOpacity=".12" stroke="currentColor" strokeOpacity=".26" strokeWidth="1.5" />
+      <path d="M246 128 V118 M258 128 V112 M270 128 V122" stroke="currentColor" strokeOpacity=".45" strokeWidth="3" strokeLinecap="round" />
+    </svg>}
+  </div>
+}
+
 export function Hero({ report, heading: Heading = 'h1', showCondition = true }: { report: Report; heading?: 'h1' | 'h2' | 'h3'; showCondition?: boolean }) {
   const { definition, condition } = report
   return <section className={'hero theme-' + definition.theme}>
+    <HeroArt art={definition.heroArt} />
     <div className="hero-copy">
       <span className="hero-satker">{definition.satker}</span>
       <Heading className="hero-title">{definition.title}</Heading>
@@ -35,6 +110,70 @@ export function Hero({ report, heading: Heading = 'h1', showCondition = true }: 
       </div>}
     </div>
   </section>
+}
+
+function summarizeProgress(dataset: Dataset, data: Report['data'][string], group: NonNullable<Widget['progressGroup']>) {
+  const counts = bandCounts()
+  let totalRate = 0
+  for (const row of data.rows) {
+    counts[progressBand(row.values, group)]++
+    totalRate += progressRate(row.values, group) ?? 0
+  }
+  const measured = data.rows.length - counts.unknown
+  // Geographic percentages use the configured denominator or the reported aggregate.
+  const value = dataset.grain === 'person' && !group.target
+    ? measured ? totalRate / measured : null
+    : indicator(data, dataset, group.field, group.target).value
+  const label = group.target ? 'Capaian berbobot target' : dataset.grain === 'person' ? 'Rata-rata progres' : 'Capaian dari rekap sumber'
+  return { counts, measured, value, label }
+}
+
+function SummaryNumbers({ total, entity, summary, exportMode }: {
+  total: number; entity: string; summary: ReturnType<typeof summarizeProgress>; exportMode?: boolean;
+}) {
+  return <dl className={exportMode ? 'export-summary-metrics' : 'panel live-progress-summary'} aria-label="Ringkasan progres">
+    <div><dt>Total {entity}</dt><dd>{fmt.format(total)}</dd></div>
+    <div><dt>{summary.label}</dt><dd>{typeof summary.value === 'number' ? pct.format(summary.value) : '—'}</dd>
+      <small>{fmt.format(summary.measured)} {entity} dengan angka</small></div>
+    <div><dt>Mencapai target</dt><dd>{fmt.format(summary.counts.complete)}</dd></div>
+  </dl>
+}
+
+export function ProgressSummary({ report }: { report: Report }) {
+  const { definition } = report
+  const sources = definition.datasets.filter(dataset => report.data[dataset.id])
+  return <div className={`export-summary theme-${definition.theme}`}>
+    <header className="export-summary-header">
+      <span>{definition.satker}</span><h1>{definition.title}</h1>
+      <p>{conditionDate(report.condition.date)} · {report.condition.time} WIB{report.demo ? ' · Data sintetis' : ''}</p>
+    </header>
+    <h2>Ringkasan progres</h2>
+    <div className="export-summary-grid">{sources.slice(0, 4).map(dataset => {
+      const data = report.data[dataset.id]
+      const fields = dataset.fields.filter(field => field.public && field.enabled !== false)
+      const progressCard = definition.widgets.find(widget => widget.dataset === dataset.id && widget.type === 'progress' &&
+        !widget.formula && (widget.target || fields.some(field => field.id === widget.field && field.unit === 'percent')) &&
+        (!widget.aggregation || widget.aggregation === 'auto' || widget.aggregation === 'mean' && dataset.grain === 'person'))
+      const percentFields = fields.filter(field => field.unit === 'percent')
+      const group = definition.widgets.find(widget => widget.dataset === dataset.id && widget.progressGroup)?.progressGroup ??
+        (progressCard?.field ? { field: progressCard.field, target: progressCard.target } : percentFields.length === 1 ? { field: percentFields[0].id } : undefined)
+      const entity = rowLabels[dataset.grain].entity
+      if (!group) return <article className="panel export-summary-card" key={dataset.id}>
+        <h3>{dataset.label}</h3><strong>{fmt.format(data.rows.length)} {entity}</strong>
+        <dl>{fields.filter(field => field.unit === 'count').slice(0, 3).map(field => <div key={field.id}><dt>{field.label}</dt><dd>{shown(aggregate(data, field.id, { op: 'sum' }, dataset).value)}</dd></div>)}</dl>
+      </article>
+      const summary = summarizeProgress(dataset, data, group)
+      const { counts } = summary
+      return <article className="panel export-summary-card" key={dataset.id}>
+        <h3>{dataset.label} · {fieldLabel(dataset, group.field)}</h3>
+        <SummaryNumbers total={data.rows.length} entity={entity} summary={summary} exportMode />
+        <ul className="export-distribution" aria-label="Distribusi progres">{bandKeys.map(key => <li key={key} data-band={key}>
+          <span>{progressBands[key]}</span><div className="export-distribution-track"><span style={{ width: `${data.rows.length ? counts[key] / data.rows.length * 100 : 0}%` }} /></div><b>{fmt.format(counts[key])}</b>
+        </li>)}</ul>
+      </article>
+    })}</div>
+    <p className="export-summary-note">{sources.length > 4 && `Ringkasan 4 dari ${sources.length} sumber. `}Lihat laporan PDF untuk rincian lengkap.</p>
+  </div>
 }
 
 function CardDetails({ title, dataset, report, children }: { title: string; dataset: Dataset; report: Report; children: () => ReactNode }) {
@@ -59,7 +198,7 @@ function DetailTable({ columns, rows, rowHeader = 'Kabupaten / Kota', emptyMessa
   if (!rows.length) return <p className="empty-inline">{emptyMessage}</p>
   return <div className="table-scroll" tabIndex={0} role="region" aria-label={`Angka per ${rowHeader.toLowerCase()}`}>
     <table><thead><tr><th scope="col">{rowHeader}</th>{columns.map((label, index) => <th scope="col" key={index}>{label}</th>)}</tr></thead>
-      <tbody>{rows.map(row => <tr key={row.code}><th scope="row">{row.name}</th>{row.values.map((value, index) => <td key={index}>{value}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map(row => <tr key={row.code}><th scope="row">{row.name}{/^\d{16}$/.test(row.code) && row.name !== row.code && <small className="sub-sls-code">{row.code}</small>}</th>{row.values.map((value, index) => <td key={index}>{value}</td>)}</tr>)}</tbody>
     </table>
   </div>
 }
@@ -76,8 +215,12 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
   const value = result.value
   const ratio = typeof value === 'number' && result.percent ? value : null
   const metricColor = dataset.id === 'nonub' ? ' metric-green' : dataset.id === 'ub' ? ' metric-orange' : ''
-  const sign = change.value != null && change.value > 0 ? '+' : ''
-  const deltaLabel = change.value == null ? '—' : sign + (result.percent ? fmt.format(change.value * 100) + '%' : fmt.format(change.value))
+  const difference = change.value == null ? null : Math.abs(change.value * (result.percent ? 100 : 1))
+  const direction = difference == null || fmt.format(difference) === '0' ? null : change.value! < 0 ? 'Turun' : 'Naik'
+  const deltaLabel = difference == null ? '—' : direction ? `${direction} ${fmt.format(difference)}${result.percent ? ' poin persentase' : ''}` : 'Tetap'
+  const comparisonReason = change.reason === 'Kondisi H−1 belum tersedia.'
+    ? report.baselineReason === 'Definisi atau sumber H−1 berbeda.' ? report.baselineReason : `Belum ada data ${conditionDate(previousDay(report.condition.date))}.`
+    : change.reason
   const stage = widget.field as keyof typeof pesPace.offsets
   const pace = report.template === 'pes' && widget.target === 'target' && (dataset.id === 'nonub' || dataset.id === 'ub') && Object.hasOwn(pesPace.offsets, stage)
     ? weightedTarget(data.rows.flatMap(row => {
@@ -85,9 +228,7 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
       return day ? [{ target: Number(row.values.target ?? 0), deadline: `2026-11-${day}` }] : []
     }), report.condition.date, pesPace.start, pesPace.offsets[stage]) : null
   const people = dataset.grain === 'person'
-  const entity = people ? 'petugas' : 'wilayah'
-  const rowHeader = people ? 'Nama atau kode petugas' : 'Kabupaten / Kota'
-  const emptyMessage = people ? 'Data petugas belum tersedia.' : 'Data wilayah belum tersedia.'
+  const { entity, rowHeader, emptyMessage } = rowLabels[dataset.grain]
   const aggText: Record<string, string> = {
     sum: 'jumlah', mean: 'rata-rata', median: 'median', min: 'nilai minimum', max: 'nilai maksimum', variance: 'varians', stdev: 'simpangan baku', count: 'jumlah baris terisi',
   }
@@ -110,7 +251,7 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
             <div><dt>Perubahan H−1</dt><dd>{deltaLabel}</dd></div>
           </dl>
           <p>{methodText}</p>
-          {change.value == null && <p>{change.reason === 'Kondisi H−1 belum tersedia.' ? report.baselineReason ?? change.reason : change.reason}</p>}
+          {comparisonReason && <p>{comparisonReason}</p>}
           {pace !== null && <p>Target waktu {pct.format(pace)} dihitung dari tenggat masing-masing wilayah, dengan bobot sesuai target penugasan.</p>}
           {!cardFormula && widget.field && <DetailTable rowHeader={rowHeader} emptyMessage={emptyMessage} columns={target ? [label, fieldLabel(dataset, target), 'Capaian'] : [label]} rows={data.rows.map(row => {
             const actual = row.values[widget.field!]
@@ -122,9 +263,10 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
         </>
       }}</CardDetails>}
     </div>
-    <div className="metric-amount"><strong>{shown(value, result.percent ? 'percent' : 'number')}</strong><span className={'delta ' + (change.value == null ? 'delta-none' : change.value < 0 ? 'delta-down' : 'delta-up')} title={change.value == null ? report.baselineReason ?? change.reason ?? '' : 'Perubahan sejak kondisi H−1'}>{change.value != null && (change.value < 0 ? <ArrowDown size={12} /> : <ArrowUp size={12} />)} {deltaLabel}</span></div>
+    <div className="metric-amount"><strong>{shown(value, result.percent ? 'percent' : 'number')}</strong>{difference != null &&
+      <span className={'delta ' + (!direction ? 'delta-none' : direction === 'Turun' ? 'delta-down' : 'delta-up')}>{direction === 'Turun' ? <ArrowDown size={12} aria-hidden="true" /> : direction && <ArrowUp size={12} aria-hidden="true" />} {deltaLabel}</span>}</div>
     {widget.type === 'progress' && <div className="progress-track" aria-hidden="true"><span className="chart-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, ratio ?? 0))})` }} /></div>}
-    <div className="metric-foot">{widget.target && !cardFormula ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} target</span> : <span>{result.reason ?? `${result.coverage} ${entity} tercatat`}</span>}<span>vs. H−1</span></div>
+    <div className="metric-foot">{widget.target && !cardFormula ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {dataset.grain === 'sub_sls' ? 'assignment' : 'target'}</span> : <span>{result.reason ?? `${result.coverage} ${entity} tercatat`}</span>}<span className="comparison-reason">{comparisonReason ?? 'vs. H−1'}</span></div>
     {pace !== null && <div className="metric-foot pace" title={ratio != null && ratio >= pace ? 'Mencapai target waktu' : 'Di bawah target waktu'}><span>Target waktu</span><b>{pct.format(pace)}</b></div>}
   </article>
 }
@@ -147,14 +289,11 @@ function Bars({ widget, dataset, report, print }: { widget: Widget; dataset: Dat
   const low = rows.reduce((value, row) => Math.min(value, ...row.bars.map(bar => bar ?? 0)), 0)
   const range = high - low || 1
   const zero = (0 - low) / range * 100
-  const people = dataset.grain === 'person'
-  const entity = people ? 'petugas' : 'wilayah'
-  const rowHeader = people ? 'Nama atau kode petugas' : 'Kabupaten / Kota'
-  const emptyMessage = people ? 'Data petugas belum tersedia.' : 'Data wilayah belum tersedia.'
+  const { entity, rowHeader, emptyMessage } = rowLabels[dataset.grain]
   return <article className="panel chart bars-panel">
     <div className="chart-title"><div><h3>{widget.title}</h3>{widget.description && <p>{widget.description}</p>}</div>
       {!print && <CardDetails title={widget.title} dataset={dataset} report={report}>{() => <>
-        <p>{widget.target ? `Angka tiap ${entity} dihitung dengan membagi indikator dengan ${fieldLabel(dataset, widget.target)}. ${people ? 'Petugas' : 'Wilayah'} tanpa target positif ditandai kosong.` : `Batang membandingkan nilai yang tercatat di setiap ${entity}.`}</p>
+        <p>{widget.target ? `Angka tiap ${entity} dihitung dengan membagi indikator dengan ${fieldLabel(dataset, widget.target)}. Baris tanpa pembagi positif ditandai kosong.` : `Batang membandingkan nilai yang tercatat di setiap ${entity}.`}</p>
         <DetailTable rowHeader={rowHeader} emptyMessage={emptyMessage} columns={series.map(item => item.label)} rows={sorted.map(row => ({ ...row, values: row.bars.map(value => shown(value, unit)) }))} />
       </>}</CardDetails>}
     </div>
@@ -176,6 +315,7 @@ function Bars({ widget, dataset, report, print }: { widget: Widget; dataset: Dat
 
 function Donut({ widget, dataset, report, print }: { widget: Widget; dataset: Dataset; report: Report; print: boolean }) {
   const data = report.data[dataset.id] ?? empty
+  const { rowHeader, emptyMessage } = rowLabels[dataset.grain]
   const stats = (widget.fields ?? []).map((id, index) => ({ id, label: fieldLabel(dataset, id), amount: Number(aggregate(data, id).value ?? 0), color: stateColors[index % stateColors.length] }))
   const total = stats.reduce((sum, item) => sum + item.amount, 0)
   let position = 0
@@ -183,7 +323,7 @@ function Donut({ widget, dataset, report, print }: { widget: Widget; dataset: Da
     <div className="chart-title"><div><h3>{widget.title}</h3><p>{widget.description || `Komposisi ${dataset.label}`}</p></div>
       {!print && <CardDetails title={widget.title} dataset={dataset} report={report}>{() => <>
         <p>Persentase membagi jumlah tiap status dengan total seluruh status yang ditampilkan.</p>
-        <DetailTable rowHeader={dataset.grain === 'person' ? 'Nama atau kode petugas' : 'Kabupaten / Kota'} emptyMessage={dataset.grain === 'person' ? 'Data petugas belum tersedia.' : 'Data wilayah belum tersedia.'} columns={stats.map(item => item.label)} rows={data.rows.map(row => ({ ...row, values: stats.map(item => shown(row.values[item.id])) }))} />
+        <DetailTable rowHeader={rowHeader} emptyMessage={emptyMessage} columns={stats.map(item => item.label)} rows={data.rows.map(row => ({ ...row, values: stats.map(item => shown(row.values[item.id])) }))} />
       </>}</CardDetails>}
     </div>
     <div className="donut-body">
@@ -218,7 +358,9 @@ function Collection({ reports, print }: { reports: CollectionReport[]; print: bo
   </div>
 }
 
-function AreaTable({ widget, dataset, report, print, sort, onSort, page }: { widget: Widget; dataset: Dataset; report: Report; print: boolean; sort?: Sorts[string]; onSort?: (sort: Sorts[string] | undefined) => void; page?: number }) {
+type VillageGrouping = { enabled: boolean; onChange: (enabled: boolean) => void }
+
+function AreaTable({ widget, dataset, report, print, sort, onSort, page, villageGrouping }: { widget: Widget; dataset: Dataset; report: Report; print: boolean; sort?: Sorts[string]; onSort?: (sort: Sorts[string] | undefined) => void; page?: number; villageGrouping?: VillageGrouping }) {
   const [query, setQuery] = useState('')
   const [band, setBand] = useState<ProgressBand | 'all'>('all')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -227,10 +369,17 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page }: { wid
   const [error, setError] = useState('')
   const data = report.data[dataset.id] ?? empty
   const people = dataset.grain === 'person'
-  const rowLabel = people ? 'petugas' : 'kabupaten/kota'
+  const subSls = dataset.grain === 'sub_sls'
+  const { entity, rowHeader } = rowLabels[dataset.grain]
+  const rowLabel = dataset.grain === 'district' ? 'kabupaten/kota' : entity
+  const term = query.toLocaleLowerCase('id-ID').trim()
+  const groupingEnabled = villageGrouping?.enabled ?? false
+  const villages = useMemo(() => groupingEnabled ? villageGroups(data.rows, widget, dataset, term) : undefined, [groupingEnabled, data.rows, widget, dataset, term])
+  const areaHeader = groupingEnabled ? 'Desa/kelurahan dan Sub-SLS' : rowHeader
+  const searchLabel = subSls ? 'desa, nama SLS, atau kode Sub-SLS' : entity
   const group = widget.progressGroup
   const grouped = useMemo(() => {
-    const counts: Record<ProgressBand, number> = { complete: 0, medium: 0, low: 0, unknown: 0 }
+    const counts = bandCounts()
     const bands = new Map<string, ProgressBand>()
     if (group) for (const row of data.rows) {
       const value = progressBand(row.values, group)
@@ -246,6 +395,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page }: { wid
   }, [data.detail])
   async function expand(parent: string) {
     if (expanded.has(parent)) { setExpanded(current => new Set([...current].filter(code => code !== parent))); return }
+    if (villages?.children.has(parent)) { setExpanded(current => new Set(current).add(parent)); return }
     setError('')
     setLoading(current => new Set(current).add(parent))
     try {
@@ -265,59 +415,107 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page }: { wid
     finally { setLoading(current => new Set([...current].filter(code => code !== parent))) }
   }
   const columns = useMemo<ColumnDef<DataRow>[]>(() => [
-    { id: 'name', header: people ? 'Nama atau kode petugas' : 'Kabupaten / Kota', accessorFn: row => row.name },
+    { id: 'name', header: areaHeader, accessorFn: row => row.name },
     ...(widget.fields ?? []).map(id => ({ id, header: dataset.fields.find(field => field.id === id)?.label ?? id, accessorFn: (row: DataRow) => row.values[id], cell: (context: { getValue: () => unknown }) => shown(context.getValue() as Value, dataset.fields.find(field => field.id === id)?.unit) })),
     ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
-  ], [widget.fields, dataset.fields, grouped, group, people, print])
+  ], [widget.fields, dataset.fields, grouped, group, areaHeader, print])
   const rows = useMemo(() => {
-    const term = query.toLocaleLowerCase('id-ID').trim()
-    const matches = (row: DataRow) => `${row.name} ${row.code}`.toLocaleLowerCase('id-ID').includes(term)
+    const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
+    if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)
+      ? [parent, ...sorted(villages.children.get(parent.code)!)] : [parent])
+    const matches = (row: DataRow) => [row.name, row.code, row.village?.name, row.village?.subdistrict].join(' ').toLocaleLowerCase('id-ID').includes(term)
     const selected = term ? data.rows.filter(row => matches(row) || data.detail?.some(child => child.code.startsWith(`${row.code}/`) && matches(child))) : data.rows
-    const visit = (list: DataRow[]): DataRow[] => (sort ? sortRows(list, sort.field, sort.reverse) : list).flatMap(row => {
+    const visit = (list: DataRow[]): DataRow[] => sorted(list).flatMap(row => {
       const descendants = fetched[row.code] ?? children.get(row.code) ?? []
       if (!print && !expanded.has(row.code) && !term) return [row]
       const filtered = term && !matches(row) ? descendants.filter(child => matches(child) || data.detail?.some(other => other.code.startsWith(`${child.code}/`) && matches(other))) : descendants
       return [row, ...visit(filtered)]
     })
     return visit(band === 'all' || !group || print ? selected : selected.filter(row => grouped.bands.get(row.code) === band))
-  }, [data, query, sort, print, children, fetched, expanded, band, group, grouped])
-  const chunk = 40
-  const displayRows = page == null ? rows : rows.slice(page * chunk, (page + 1) * chunk)
+  }, [data, term, sort, print, children, fetched, expanded, band, group, grouped, villages])
+  const visibleCount = villages ? [...villages.children.values()].reduce((total, rows) => total + rows.length, 0) : rows.filter(row => !row.parent).length
+  const [pageChoice, setPageChoice] = useState<{ rows: typeof rows; index: number }>()
+  const pageSize = print ? 40 : 100
+  const paginated = !print && people && rows.length > pageSize
+  const pageIndex = page ?? (pageChoice?.rows === rows ? pageChoice.index : 0)
+  const displayRows = useMemo(() => page != null || paginated
+    ? rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : rows, [rows, page, paginated, pageIndex, pageSize])
   const table = useReactTable({ data: displayRows, columns, getCoreRowModel: getCoreRowModel(), getRowId: row => row.code })
-  const showFooter = widget.provinceFooter?.enabled && (page == null || (page + 1) * chunk >= rows.length)
+  const showFooter = widget.provinceFooter?.enabled && (page == null || (page + 1) * pageSize >= rows.length)
   function toggle(field: string) {
     const next = sort?.field !== field ? { field, reverse: false } : sort.reverse ? undefined : { field, reverse: true }
     onSort?.(next)
   }
   return <article className="panel area-panel" data-widget-id={widget.id}>
-    <div className="area-title"><div><h3>{widget.title}</h3><p>{rows.filter(row => !row.parent).length} {rowLabel}{query && ' sesuai pencarian'}</p></div>{!print && <label className="search compact-search"><Search size={16} /><input aria-label={`Cari ${people ? 'petugas' : 'wilayah'} pada ${dataset.label}`} value={query} onChange={event => setQuery(event.target.value)} placeholder={people ? 'Cari petugas…' : 'Cari wilayah…'} /></label>}</div>
-    {!print && group && <div className="segmented progress-groups" aria-label="Kelompok progres petugas">
-      <button type="button" className={band === 'all' ? 'selected' : ''} aria-pressed={band === 'all'} onClick={() => setBand('all')}>Semua ({data.rows.length})</button>
-      {(Object.keys(progressBands) as ProgressBand[]).map(key => <button type="button" key={key} className={band === key ? 'selected' : ''} aria-pressed={band === key} onClick={() => setBand(key)}>{progressBands[key]} ({grouped.counts[key]})</button>)}
-    </div>}
+    <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{group && !print && (term || band !== 'all') ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}</p></div>
+      {!print && <div className="area-actions">
+        {villageGrouping && <label className="check village-grouping"><input type="checkbox" checked={groupingEnabled} onChange={event => villageGrouping.onChange(event.target.checked)} /> Kelompokkan per desa/kelurahan</label>}
+        <label className="search compact-search"><Search size={16} /><input aria-label={`Cari ${searchLabel} pada ${dataset.label}`} value={query} onChange={event => setQuery(event.target.value)} placeholder={subSls ? 'Cari desa atau Sub-SLS…' : `Cari ${entity}…`} /></label>
+      </div>}
+    </div>
+    {!print && group && <>
+      <div className="segmented progress-groups" role="group" aria-label="Kelompok progres petugas">
+        <button type="button" className={band === 'all' ? 'selected' : ''} aria-pressed={band === 'all'} onClick={() => setBand('all')}>Semua ({data.rows.length})</button>
+        {bandKeys.map(key => <button type="button" key={key} className={band === key ? 'selected' : ''} aria-pressed={band === key} onClick={() => setBand(key)}>
+          {progressBands[key]} ({grouped.counts[key]})
+        </button>)}
+      </div>
+      <label className="progress-filter-select">Kelompok progres<select aria-label="Kelompok progres" value={band} onChange={event => setBand(event.target.value as ProgressBand | 'all')}>
+        <option value="all">Semua ({data.rows.length})</option>
+        {bandKeys.map(key => <option value={key} key={key}>{progressBands[key]} ({grouped.counts[key]})</option>)}
+      </select></label>
+    </>}
     {error && <p className="empty-inline" role="alert">{error}</p>}
     <div className={people && !print ? 'table-scroll person-table-scroll' : 'table-scroll'} tabIndex={print ? undefined : 0} aria-label={`Tabel ${dataset.label}`} role={print ? undefined : 'region'}><table>
       <thead>{table.getHeaderGroups().map(group => <tr key={group.id}>{group.headers.map(header => <th key={header.id} scope="col" aria-sort={sort?.field === header.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
         {print ? flexRender(header.column.columnDef.header, header.getContext()) : <button onClick={() => toggle(header.id)}>{flexRender(header.column.columnDef.header, header.getContext())} {sort?.field === header.id ? sort.reverse ? <ArrowDown size={13} /> : <ArrowUp size={13} /> : <ChevronsUpDown size={13} />}</button>}
       </th>)}</tr>)}</thead>
-      <tbody>{table.getRowModel().rows.map(row => <tr key={row.id} className={row.original.parent ? 'child-row' : undefined}>{row.getVisibleCells().map((cell, index) => index === 0 ? <th scope="row" key={cell.id}><span className="region-name" style={{ paddingInlineStart: people ? undefined : `${(row.id.split('/').length - 1) * 11}px` }}>
-        {!print && !query && children.has(row.id) && <button type="button" className="expand-button" aria-expanded={expanded.has(row.id)} aria-label={`${expanded.has(row.id) ? 'Ciutkan' : 'Buka rincian'} ${row.original.name}`} disabled={loading.has(row.id)} onClick={() => void expand(row.id)}>{expanded.has(row.id) ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}</button>}
-        <span>{row.original.name}</span>{!people && <small>{row.original.code}</small>}</span></th> : <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody>
-      {showFooter && !people && <tfoot><tr><th scope="row">Provinsi Sumatera Barat{query && <small>Seluruh provinsi</small>}</th>{(widget.fields ?? []).map(id => {
+      <tbody>{table.getRowModel().rows.map(row => {
+        const villageRows = villages?.children.get(row.id)
+        const open = expanded.has(row.id)
+        const name = row.original.name
+        const villageLabel = villageRows && <span className="village-info"><b>{name}</b><small>{row.original.village?.subdistrict && `${row.original.village.subdistrict} · `}{row.id} · {villageRows.length} Sub-SLS</small></span>
+        const indent = subSls && row.original.parent ? 27 : (row.id.split('/').length - 1) * 11
+        return <tr key={row.id} className={villageRows ? 'village-row' : row.original.parent ? 'child-row' : undefined}>{row.getVisibleCells().map((cell, index) => index === 0 ? <th scope="row" key={cell.id}>
+          {villageRows ? (term ? villageLabel : <button type="button" className="village-disclosure" aria-expanded={open} aria-label={`${open ? 'Ciutkan' : 'Buka rincian'} ${name}`} onClick={() => void expand(row.id)}>
+            {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}{villageLabel}
+          </button>) : <span className={subSls ? 'region-name sub-sls-name' : 'region-name'} style={{ paddingInlineStart: people ? undefined : `${indent}px` }}>
+            {!print && !term && children.has(row.id) && <button type="button" className="expand-button" aria-expanded={open} aria-label={`${open ? 'Ciutkan' : 'Buka rincian'} ${name}`} disabled={loading.has(row.id)} onClick={() => void expand(row.id)}>{open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}</button>}
+            <span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}
+          </span>}
+        </th> : <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
+      })}</tbody>
+      {showFooter && !people && <tfoot><tr><th scope="row">{subSls ? 'Total cakupan' : 'Provinsi Sumatera Barat'}{query && <small>{subSls ? 'Seluruh Sub-SLS' : 'Seluruh provinsi'}</small>}</th>{(widget.fields ?? []).map(id => {
         const field = dataset.fields.find(field => field.id === id)
         const result = aggregate(data, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset)
-        return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} wilayah`}>
+        return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
           {shown(result.value, widget.provinceFooter?.rules[id]?.op === 'ratioOfSums' ? 'percent' : field?.unit)}
           {print && result.reason && <small>{result.reason}</small>}
         </td>
       })}</tr></tfoot>}
     </table></div>
-    {!rows.length && <p className="empty-inline">{people ? 'Tidak ada petugas yang cocok.' : 'Tidak ada wilayah yang cocok.'}</p>}
+    {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && (term || band !== 'all') &&
+      <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all') }}>Tampilkan semua</button>}</p>}
+    {paginated && <div className="result-pagination" aria-label="Halaman petugas">
+      <button className="button subtle" type="button" disabled={pageIndex === 0} onClick={() => setPageChoice({ rows, index: pageIndex - 1 })}>Sebelumnya</button>
+      <span role="status">{fmt.format(pageIndex * pageSize + 1)}–{fmt.format(Math.min(rows.length, (pageIndex + 1) * pageSize))} dari {fmt.format(rows.length)}</span>
+      <button className="button subtle" type="button" disabled={(pageIndex + 1) * pageSize >= rows.length} onClick={() => setPageChoice({ rows, index: pageIndex + 1 })}>Berikutnya</button>
+    </div>}
   </article>
 }
 
-export function DashboardWidgets({ report, sorts = {}, onSort, print = false }: { report: Report; sorts?: Sorts; onSort?: (id: string, sort: Sorts[string] | undefined) => void; print?: boolean }) {
+export type LayoutControls = {
+  before: (widget: Widget) => ReactNode;
+  drop: (widget: Widget) => Pick<React.HTMLAttributes<HTMLDivElement>, 'onDragOver' | 'onDragLeave' | 'onDrop'> & { 'data-drop'?: boolean };
+  end: ReactNode;
+  unavailable?: ReadonlySet<string>;
+}
+
+export function DashboardWidgets({ report, sorts = {}, onSort, print = false, layout }: {
+  report: Report; sorts?: Sorts; onSort?: (id: string, sort: Sorts[string] | undefined) => void; print?: boolean; layout?: LayoutControls;
+}) {
   const [active, setActive] = useState<Record<string, string>>({})
+  const [groupedByVillage, setGroupedByVillage] = useState<Record<string, boolean>>({})
   const [wideTable, setWideTable] = useState<string>()
   const { definition } = report
   const widget = (item: Widget, page?: number) => {
@@ -330,19 +528,27 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false }: 
     if (item.type === 'progress' || item.type === 'kpi') return <Metric widget={item} dataset={dataset} report={report} print={print} />
     if (item.type === 'bars') return <Bars widget={{ ...item, description: resolve(item.description) }} dataset={dataset} report={report} print={print} />
     if (item.type === 'donut') return <Donut widget={{ ...item, description: resolve(item.description) }} dataset={dataset} report={report} print={print} />
-    if (item.type === 'table') return <AreaTable key={item.id + report.currentRelease} widget={item} dataset={dataset} report={report} print={print} sort={sorts[item.id]} onSort={sort => onSort?.(item.id, sort)} page={page} />
+    if (item.type === 'table') return <AreaTable key={item.id + report.currentRelease} widget={item} dataset={dataset} report={report} print={print} sort={sorts[item.id]} onSort={sort => onSort?.(item.id, sort)} page={page} villageGrouping={dataset.grain === 'sub_sls' && !print ? {
+      enabled: groupedByVillage[dataset.id] ?? false,
+      onChange: enabled => setGroupedByVillage(current => ({ ...current, [dataset.id]: enabled })),
+    } : undefined} />
     return null
   }
   const grouped = (items: Widget[]) => <div className="dashboard-grid">{items.map(item => {
     const metric = metricTypes.has(item.type)
-    const expandable = !print && item.type === 'table' && item.width !== 'full'
+    const expandable = !layout && !print && item.type === 'table' && item.width !== 'full'
     const expanded = expandable && wideTable === item.id
     const width = expanded ? 'full' : metric && item.width === 'half' ? 'third' : item.width
-    return <div className={`dashboard-cell widget-size-${width}${metric ? ' metric-cell' : ''}${expandable && !expanded ? ' compact-table-cell' : ''}`} key={item.id}>
+    return <div className={`dashboard-cell widget-size-${width}${metric ? ' metric-cell' : ''}${expandable && !expanded ? ' compact-table-cell' : ''}`} key={item.id}
+      data-layout-widget={layout ? item.id : undefined} {...layout?.drop(item)}>
+      {layout?.before(item)}
       {expandable && <button className="button table-width-control" type="button" aria-pressed={expanded} onClick={() => setWideTable(expanded ? undefined : item.id)}><Maximize2 size={14} aria-hidden="true" /> {expanded ? 'Kembalikan lebar tabel' : 'Perlebar tabel'}</button>}
-      {widget(item)}
+      {layout?.unavailable?.has(item.id) ? <p className="panel canvas-placeholder">Lengkapi pengaturan komponen.</p> : widget(item)}
     </div>
   })}</div>
+  if (layout) return <div className={`dashboard-content design-canvas theme-${definition.theme}`}>
+    {grouped(definition.widgets)}{layout.end}
+  </div>
   const groups: { kind: 'metric' | 'table' | 'other'; items: Widget[] }[] = []
   for (const item of definition.widgets) {
     const kind = item.type === 'table' && (print || item.width === 'full') ? 'table' :
@@ -362,7 +568,12 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false }: 
       })
       if (group.kind === 'table') {
         const selected = group.items.find(item => item.id === active[key]) ?? group.items[0]
-        return <section className="section" key={key}><div className="section-heading"><h2>{definition.datasets.find(dataset => dataset.id === selected.dataset)?.grain === 'person' ? 'Rincian petugas' : 'Rincian wilayah'}</h2></div>
+        const dataset = definition.datasets.find(dataset => dataset.id === selected.dataset)
+        const { entity } = rowLabels[dataset?.grain ?? 'district']
+        const data = dataset && report.data[dataset.id]
+        const summary = dataset?.grain === 'person' && data && selected.progressGroup ? summarizeProgress(dataset, data, selected.progressGroup) : null
+        return <section className="section" key={key}>
+          {summary && data ? <SummaryNumbers total={data.rows.length} entity={entity} summary={summary} /> : <div className="section-heading"><h2>Rincian {entity}</h2></div>}
           {group.items.length > 1 && <div className="segmented" aria-label="Pilih tabel">{group.items.map(item => <button key={item.id} aria-pressed={selected.id === item.id} className={selected.id === item.id ? 'selected' : ''} onClick={() => setActive(current => ({ ...current, [key]: item.id }))}>{group.items.filter(other => other.dataset === item.dataset).length > 1 ? item.title : definition.datasets.find(dataset => dataset.id === item.dataset)?.label ?? item.title}</button>)}</div>}
           {widget(selected)}
         </section>

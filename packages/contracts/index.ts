@@ -5,7 +5,7 @@ export { activeFields } from './fields'
 export const idSchema = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).refine(id => id !== 'constructor' && id !== 'prototype')
 export const dateSchema = z.iso.date()
 export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
-export const visibilitySchema = z.enum(['public', 'link', 'invite'])
+export const visibilitySchema = z.enum(['public', 'direct', 'link', 'invite'])
 export const aggregateSchema = z.enum(['sum', 'count', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'mode', 'ratioOfSums', 'weightedMean', 'none', 'reportedValue', 'difference', 'formula'])
 export const cardAggregationSchema = z.enum(['auto', 'sum', 'mean', 'median', 'min', 'max', 'variance', 'stdev', 'count'])
 export const ruleSchema = z.object({
@@ -24,13 +24,20 @@ export const joinSchema = z.object({
   left: joinKey, right: joinKey,
   columns: z.record(idSchema, z.object({ side: z.enum(['left', 'right']), field: idSchema })),
 })
+export const observationGrains = ['district', 'subdistrict', 'village', 'sls', 'sub_sls', 'person', 'record'] as const
+export type ObservationGrain = typeof observationGrains[number]
+export const observationLabels: Record<ObservationGrain, string> = {
+  district: 'Kabupaten/kota', subdistrict: 'Kecamatan', village: 'Desa/kelurahan', sls: 'SLS',
+  sub_sls: 'Sub-SLS', person: 'Individu', record: 'Baris beridentitas',
+}
 const datasetSchema = z.object({
-  id: idSchema, label: z.string().trim().min(1).max(100), grain: z.enum(['district', 'person']).default('district'),
+  id: idSchema, label: z.string().trim().min(1).max(100), grain: z.enum(observationGrains).default('district'),
   fields: z.array(fieldSchema).min(1).max(50), publicDetail: z.boolean().optional(), join: joinSchema.optional(),
 })
 const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'link', 'schedule'])
 export const widgetWidths = ['quarter', 'third', 'half', 'two-thirds', 'full'] as const
 export const dashboardThemes = ['teal', 'blue', 'plum', 'economy', 'slate'] as const
+export const heroArts = ['none', 'geometric', 'economy', 'agriculture', 'population', 'statistics'] as const
 const widgetSchema = z.object({
   id: idSchema, title: z.string().trim().min(1).max(120), version: z.literal(1).default(1),
   width: z.enum(widgetWidths).default('half'), type: widgetType,
@@ -47,6 +54,7 @@ export const definitionSchema = z.object({
   description: z.string().trim().max(300), satker: z.string().trim().min(2).max(100),
   period: z.string().trim().min(1).max(60), timezone: z.literal('Asia/Jakarta'),
   theme: z.enum(dashboardThemes),
+  heroArt: z.enum(heroArts).optional(),
   datasets: z.array(datasetSchema).min(1).max(8),
   widgets: z.array(widgetSchema).max(24),
 }).superRefine((definition, ctx) => {
@@ -125,14 +133,23 @@ export type Visibility = z.infer<typeof visibilitySchema>
 export type Value = number | string | null
 export type Values = Record<string, Value>
 export type AreaLevel = 'district' | 'subdistrict' | 'village' | 'sls'
-export type DataRow = { code: string; name: string; values: Values; source?: string; level?: AreaLevel; parent?: string }
+export type DataRow = { code: string; name: string; values: Values; source?: string; level?: AreaLevel; parent?: string; village?: { name: string; subdistrict: string } }
 export type DatasetData = { rows: DataRow[]; reported?: Values; detail?: DataRow[] }
 export type SnapshotData = Record<string, DatasetData>
 export type Condition = { date: string; time: string }
+export type AssignmentDetailRow = {
+  id: string; name: string | null; subSls: string; subSlsName: string | null;
+  status: string; prelist: string | null; existence: string | null;
+}
+export type AssignmentDetails = Condition & { revision: number; rows: AssignmentDetailRow[] }
+export type ExportFormat = 'png' | 'pdf'
 export type CollectionReport = { date: string; time: string | null; rows: { code: string; name: string; backup: boolean | null; split: boolean | null; received: string | null }[] }
 export type Notice = { code: string; message: string; location?: string }
-export type UploadMapping = { sheet?: string; headerRow?: number; jsonPath?: string; stopRow?: number; region?: string; columns?: Record<string, string> }
-export type TemplateId = 'pes' | 'susenas' | 'custom'
+export type UploadRepair = { column: string; location: string; value: string }
+export type UploadMapping = { sheet?: string; headerRow?: number; jsonPath?: string; stopRow?: number; region?: string; identityColumns?: [string, string]; columns?: Record<string, string>;
+  repair?: { fileHash: string; cells: UploadRepair[] } }
+export const templateIds = ['pes', 'susenas', 'assignment', 'custom'] as const
+export type TemplateId = typeof templateIds[number]
 export type ReleaseSummary = Condition & { id: string; version: number; createdAt: string }
 export type Report = {
   id: string; slug: string; definition: Definition; template: TemplateId; demo: boolean; condition: Condition;
