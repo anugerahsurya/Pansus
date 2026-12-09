@@ -747,13 +747,17 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
   .design-preview-body { max-height: max(230px, calc(100dvh - var(--masthead-height) - 83px)); overflow: auto; scrollbar-gutter: stable; }
 }
 .print-report { padding: 22px; width: 1320px; margin: auto; background: var(--canvas); }
-.export-summary { color: var(--ink); padding: 14px; }
+.export-summary { color: var(--ink); padding: 18px 20px 14px; background: var(--canvas); }
+.export-summary .hero { margin-bottom: 18px; }
+.export-summary-title { margin: 0 0 12px; font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+.export-summary-cards { display: grid; gap: 14px; margin-bottom: 14px; }
+.export-summary-cards .panel { height: 100%; }
 .export-summary-header { border-radius: 12px; padding: 26px 32px; color: var(--hero-ink, #fff); background: var(--report-deep, var(--brand-dark)); margin-bottom: 24px; }
 .export-summary-header span, .export-summary-header p { font-size: .9rem; font-weight: 750; }
 .export-summary-header h1 { max-width: 1120px; margin: 8px 0; color: inherit; font-size: 2rem; line-height: 1.18; }
-.export-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 13px; }
-.export-summary-card { padding: 20px; min-width: 0; overflow-wrap: anywhere; }
-.export-summary-card:only-child { grid-column: 1 / -1; }
+.export-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 0; }
+.export-summary-card { padding: 18px 20px; min-width: 0; overflow-wrap: anywhere; }
+.export-summary-card:only-child, .export-summary-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .export-summary-card h3 { margin-bottom: 14px; }
 .export-summary-card dl { display: grid; gap: 8px; margin: 10px 0 0; }
 .export-summary-card dl div { display: flex; justify-content: space-between; gap: 10px; }

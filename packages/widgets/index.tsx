@@ -122,11 +122,11 @@ function summarizeProgress(dataset: Dataset, data: Report['data'][string], group
     totalRate += progressRate(row.values, group) ?? 0
   }
   const measured = data.rows.length - counts.unknown
-  // Geographic percentages use the configured denominator or the reported aggregate.
-  const value = dataset.grain === 'person' && !group.target
-    ? measured ? totalRate / measured : null
-    : indicator(data, dataset, group.field, group.target).value
-  const label = group.target ? 'Capaian berbobot target' : dataset.grain === 'person' ? 'Rata-rata progres' : 'Capaian dari rekap sumber'
+  const reported = indicator(data, dataset, group.field, group.target).value
+  const meanRate = measured ? totalRate / measured : null
+  const useMean = !group.target && (dataset.grain === 'person' || reported == null)
+  const value = useMean ? meanRate : reported
+  const label = group.target ? 'Capaian berbobot target' : useMean ? 'Rata-rata progres' : 'Capaian dari rekap sumber'
   return { counts, measured, value, label }
 }
 
@@ -143,18 +143,43 @@ function SummaryNumbers({ total, entity, summary, exportMode }: {
 
 export function ProgressSummary({ report }: { report: Report }) {
   const { definition } = report
-  const sources = definition.datasets.filter(dataset => report.data[dataset.id])
+  const usedIds = new Set(definition.widgets.map(widget => widget.dataset).filter((id): id is string => Boolean(id)))
+  const activeSources = definition.datasets.filter(dataset => report.data[dataset.id] && (!usedIds.size || usedIds.has(dataset.id)))
+  const sources = activeSources.length ? activeSources : definition.datasets.filter(dataset => report.data[dataset.id])
+  const topCards = definition.widgets.filter(widget => ['progress', 'kpi', 'day_counter', 'text'].includes(widget.type)).slice(0, 6)
+  const resolve = (text?: string, dataset?: Dataset) => text ? interpolateTemplate(text, definition.datasets, report.data, dataset) : text
+  const renderTopCard = (item: Widget) => {
+    const dataset = definition.datasets.find(ds => ds.id === item.dataset)
+    if (item.type === 'text') return <article className="panel resource text-card" key={item.id}><span className="metric-icon"><FileText size={18} /></span><h3>{resolve(item.title, dataset)}</h3><p className="text-card-body">{resolve(item.description, dataset) || ''}</p></article>
+    if (item.type === 'day_counter') {
+      const cfg = item.dayCounter ?? { startDate: report.condition.date, prefix: item.title || 'Monitoring', unitLabel: 'Hari', startNumber: 1, mode: 'condition' as const }
+      const todayWib = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
+      const refDate = cfg.mode === 'today' ? todayWib : report.condition.date
+      const diffDays = Math.round((Date.parse(`${refDate}T00:00:00Z`) - Date.parse(`${cfg.startDate}T00:00:00Z`)) / 86_400_000)
+      const dayNumber = diffDays >= 0 ? cfg.startNumber + diffDays : diffDays
+      const headline = diffDays >= 0 ? `${cfg.unitLabel} ${dayNumber}` : `H−${Math.abs(diffDays)}`
+      return <article className="panel metric day-counter-card" key={item.id}>
+        <div className="metric-head"><div><span className="metric-label">{cfg.prefix}</span><h3>{resolve(item.title, dataset) || `${cfg.prefix} – ${headline}`}</h3></div><span className="metric-icon"><CalendarDays size={18} /></span></div>
+        <div className="metric-amount"><strong>{headline}</strong></div>
+        {item.description && <p className="text-card-body">{resolve(item.description, dataset)}</p>}
+        <div className="metric-foot"><span>Mulai {conditionDate(cfg.startDate)}</span><span className="comparison-reason">{cfg.mode === 'today' ? 'Otomatis sesuai kalender' : `Kondisi ${conditionDate(refDate)}`}</span></div>
+      </article>
+    }
+    if (!dataset) return null
+    return <Metric key={item.id} widget={item} dataset={dataset} report={report} print />
+  }
+  const cardColumns = topCards.length <= 1 ? 1 : topCards.length === 2 || topCards.length === 4 ? 2 : 3
   return <div className={`export-summary theme-${definition.theme}`}>
-    <header className="export-summary-header">
-      <span>{definition.satker}</span><h1>{definition.title}</h1>
-      <p>{conditionDate(report.condition.date)} · {report.condition.time} WIB{report.demo ? ' · Data sintetis' : ''}</p>
-    </header>
-    <h2>Ringkasan progres</h2>
+    <Hero report={report} />
+    <h2 className="export-summary-title">Ringkasan progres</h2>
+    {topCards.length > 0 && <div className="export-summary-cards" style={{ gridTemplateColumns: `repeat(${cardColumns}, minmax(0, 1fr))` }}>
+      {topCards.map(renderTopCard)}
+    </div>}
     <div className="export-summary-grid">{sources.slice(0, 4).map(dataset => {
       const data = report.data[dataset.id]
       const fields = dataset.fields.filter(field => field.public && field.enabled !== false)
       const progressCard = definition.widgets.find(widget => widget.dataset === dataset.id && widget.type === 'progress' &&
-        !widget.formula && (widget.target || fields.some(field => field.id === widget.field && field.unit === 'percent')) &&
+        !widget.formula && !widget.filter && (widget.target || fields.some(field => field.id === widget.field && field.unit === 'percent')) &&
         (!widget.aggregation || widget.aggregation === 'auto' || widget.aggregation === 'mean' && dataset.grain === 'person'))
       const percentFields = fields.filter(field => field.unit === 'percent')
       const group = definition.widgets.find(widget => widget.dataset === dataset.id && widget.progressGroup)?.progressGroup ??
