@@ -786,12 +786,23 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .print-heading { display: flex; justify-content: space-between; color: var(--muted); font-size: .76rem; margin-bottom: 7px; }
 @media print {
   .print-report { width: 100%; padding: 0; margin: 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .print-report .report-export-part { padding: 8px 0; }
-  .print-report .hero, .print-report .metric, .print-report .chart, .print-report .bar-row, .print-report tr { break-inside: avoid; }
-  .print-report .print-heading, .print-report .area-title { break-after: avoid; }
+  .print-report .report-export-part { padding: 4px 0; }
+  .print-report .report-export-part.export-section-break { break-before: page; page-break-before: always; padding-top: 0; }
+  .print-report .section { margin-top: 8px; margin-bottom: 0; }
+  .print-report .hero { margin-bottom: 10px; }
+  .print-report .hero, .print-report .metric, .print-report .donut-panel, .print-report .bar-row, .print-report .bar-group, .print-report tr { break-inside: avoid; page-break-inside: avoid; }
+  .print-report .chart { height: auto; padding: 12px 14px; break-inside: auto; page-break-inside: auto; }
+  .print-report .chart-title, .print-report .print-heading, .print-report .area-title { break-after: avoid; page-break-after: avoid; }
+  .print-report .chart-title { margin-bottom: 8px; }
+  .print-report .dashboard-grid:has(.bars-panel) { display: block; }
+  .print-report .dashboard-grid:has(.bars-panel) .dashboard-cell + .dashboard-cell { margin-top: 12px; }
+  .print-report .bar-list { display: block; }
+  .print-report .bar-row { font-size: .72rem; min-height: 16px; gap: 6px; padding-block: 1px; }
+  .print-report .bar-row + .bar-row, .print-report .bar-group + .bar-group { margin-top: 4px; }
+  .print-report .bar-track { height: 7px; }
   .print-report thead { display: table-header-group; }
   .print-report tfoot { display: table-row-group; }
-  .print-report .export-table-part th, .print-report .export-table-part td { padding: 6px; }
+  .print-report .export-table-part th, .print-report .export-table-part td { padding: 5px 6px; }
 }
 @media (max-width: 1150px) {
   .shell { grid-template-columns: 196px minmax(0, 1fr); }
@@ -936,6 +947,7 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .cell-delta { font-size: .72rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .cell-delta.up { background: var(--positive-bg); color: var(--green-ink); }
 .cell-delta.down { background: var(--negative-bg); color: var(--negative-ink); }
+.cell-prev { font-size: .68rem; color: var(--muted); white-space: nowrap; line-height: 1.2; font-weight: 450; }
 .table-category-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; padding: 0 16px 12px; }
 .category-filter { display: grid; gap: 3px; min-width: 142px; max-width: 230px; flex: 0 1 auto; }
 .category-filter span { font-size: .74rem; font-weight: 600; color: var(--muted); }

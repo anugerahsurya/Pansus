@@ -565,12 +565,23 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                 if (field.unit === 'percent') deltaText = `${sign}${deltaFmt.format(diff * 100)} pp`
                 else if (prev !== 0) deltaText = `${sign}${deltaFmt.format((diff / Math.abs(prev)) * 100)}%`
                 else deltaText = `${sign}${fmt.format(diff)}`
+                const shortDate = (iso: string) => {
+                  const [y, m, d] = iso.split('-').map(Number)
+                  if (!y || !m || !d) return iso
+                  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(new Date(Date.UTC(y, m - 1, d)))
+                }
+                const periodTag = report.baselineCondition
+                  ? report.baselineCondition.date === report.condition.date
+                    ? `${report.baselineCondition.time} WIB`
+                    : shortDate(report.baselineCondition.date)
+                  : ''
                 const prevLabel = report.baselineCondition
-                  ? `Sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
-                  : `Sebelumnya: ${shown(prev, field.unit)}`
+                  ? `Perubahan terhadap nilai sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
+                  : `Perubahan terhadap nilai periode sebelumnya: ${shown(prev, field.unit)}`
                 return <div className="cell-metric">
                   <span>{formatted}</span>
                   <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{deltaText}</small>
+                  <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>
                 </div>
               }
             }
@@ -778,7 +789,7 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
       if (group.kind === 'table' && print) return group.items.flatMap(item => {
         const data = report.data[item.dataset ?? '']
         const length = (data?.rows.length ?? 0) + (data?.detail?.length ?? 0)
-        return Array.from({ length: Math.max(1, Math.ceil(length / 40)) }, (_, page) => <div className="report-export-part export-table-part" key={`${item.id}-${page}`}>{printHeading}{widget(item, page)}</div>)
+        return Array.from({ length: Math.max(1, Math.ceil(length / 40)) }, (_, page) => <div className="report-export-part export-table-part export-section-break" key={`${item.id}-${page}`}>{printHeading}{widget(item, page)}</div>)
       })
       if (group.kind === 'table') {
         const selected = group.items.find(item => item.id === active[key]) ?? group.items[0]
@@ -792,11 +803,12 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
           {widget(selected)}
         </section>
       }
+      const firstMetrics = index === 0 && group.kind === 'metric'
       const section = <section className="section" key={key}>
         {group.kind === 'metric' && groups.findIndex(item => item.kind === 'metric') === index && <div className="section-heading"><h2>Ringkasan capaian</h2></div>}
         {grouped(group.items)}
       </section>
-      return print ? <div className="report-export-part" key={key}>{printHeading}{section}</div> : section
+      return print ? <div className={firstMetrics ? 'report-export-part' : 'report-export-part export-section-break'} key={key}>{firstMetrics ? null : printHeading}{section}</div> : section
     })}
   </div>
 }
