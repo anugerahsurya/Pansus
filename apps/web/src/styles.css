@@ -919,7 +919,7 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .stacked-identity small { font-size: .74rem; color: var(--muted); font-weight: 400; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cell-stack { display: grid; gap: 2px; line-height: 1.32; font-size: .82rem; }
 .cell-stack-more { font-size: .72rem; color: var(--brand); font-weight: 500; }
-.category-badge { display: inline-block; max-width: 18rem; padding: 3px 8px; border-radius: 5px; background: var(--badge-bg, var(--wash)); color: var(--badge-ink, var(--secondary-ink)); font-weight: 650; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.category-badge { display: inline-block; padding: 3px 9px; border-radius: 6px; background: var(--badge-bg, var(--wash)); color: var(--badge-ink, var(--secondary-ink)); font-weight: 650; font-size: .82rem; line-height: 1.35; white-space: nowrap; overflow-wrap: normal; word-break: keep-all; text-align: left; }
 .category-badge[data-tone='0'] { --badge-bg: var(--selection); --badge-ink: var(--brand-dark); }
 .category-badge[data-tone='1'] { --badge-bg: #eee8fa; --badge-ink: #56358c; }
 .category-badge[data-tone='2'] { --badge-bg: #e0f3ef; --badge-ink: #18564d; }
