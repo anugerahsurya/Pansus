@@ -925,9 +925,13 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .category-badge[data-tone='2'] { --badge-bg: #e0f3ef; --badge-ink: #18564d; }
 .category-badge[data-tone='3'] { --badge-bg: var(--warning-bg); --badge-ink: var(--orange-ink); }
 .category-badge[data-tone='4'] { --badge-bg: #f7e5ef; --badge-ink: #75284f; }
+.category-badge[data-tone='success'] { --badge-bg: var(--positive-bg); --badge-ink: var(--green-ink); }
+.category-badge[data-tone='warning'] { --badge-bg: #fef3c7; --badge-ink: #8a5300; }
+.category-badge[data-tone='danger'] { --badge-bg: var(--negative-bg); --badge-ink: var(--negative-ink); }
 :root[data-mode='dark'] .category-badge[data-tone='1'] { --badge-bg: #382853; --badge-ink: #dfcbff; }
 :root[data-mode='dark'] .category-badge[data-tone='2'] { --badge-bg: #203d3a; --badge-ink: #a7e4d8; }
 :root[data-mode='dark'] .category-badge[data-tone='4'] { --badge-bg: #493047; --badge-ink: #f5c4de; }
+:root[data-mode='dark'] .category-badge[data-tone='warning'] { --badge-bg: #46391b; --badge-ink: #fcd34d; }
 .cell-metric { display: grid; gap: 2px; justify-items: end; line-height: 1.25; }
 .cell-delta { font-size: .72rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .cell-delta.up { background: var(--positive-bg); color: var(--green-ink); }

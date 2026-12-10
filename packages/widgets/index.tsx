@@ -33,6 +33,13 @@ const bandKeys: ProgressBand[] = ['zero', 'low', 'medium', 'complete', 'unknown'
 const bandCounts = (): Record<ProgressBand, number> => ({ complete: 0, medium: 0, low: 0, zero: 0, unknown: 0 })
 const categoryKey = (value: string) => value.trim().toLocaleLowerCase('id-ID')
 const categoryToneCount = 6
+function semanticBadgeTone(value: string): 'success' | 'warning' | 'danger' | undefined {
+  const text = categoryKey(value)
+  if (/\b(?:belum|ditolak|rejected|revoked|error|gagal|batal)\b/.test(text)) return 'danger'
+  if (/\b(?:telah|sudah|selesai|completed|clean|disetujui|approved|tuntas)\b/.test(text)) return 'success'
+  if (/\b(?:siap|proses|sedang|in progress|clerical|review|submitted|menunggu|pending|draft|open)\b/.test(text)) return 'warning'
+  return undefined
+}
 
 export const widgetLabels: Record<Widget['type'], string> = {
   progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', day_counter: 'Kartu hari kegiatan', schedule: 'Kartu jadwal', link: 'Kartu tautan',
@@ -483,7 +490,16 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           const val = context.getValue() as Value
           const tones = badgeTones.get(id)
           if (tones && field?.unit === 'category' && typeof val === 'string' && val.trim()) {
-            return <span className="category-badge" data-tone={tones.get(categoryKey(val))}>{val}</span>
+            const parts = val.includes(', ') ? val.split(', ').filter(Boolean) : [val]
+            if (parts.length > 1) {
+              const preview = parts.slice(0, 3)
+              const rest = parts.length - preview.length
+              return <div className="cell-stack" title={val}>
+                {preview.map((part, idx) => <span key={idx} className="category-badge" data-tone={semanticBadgeTone(part) ?? tones.get(categoryKey(part)) ?? (idx % categoryToneCount)}>{part}</span>)}
+                {rest > 0 && <small className="cell-stack-more">+{rest} lainnya</small>}
+              </div>
+            }
+            return <span className="category-badge" data-tone={semanticBadgeTone(val) ?? tones.get(categoryKey(val))}>{val}</span>
           }
           if (field?.unit === 'category' && typeof val === 'string' && val.includes(', ')) {
             const parts = val.split(', ').filter(Boolean)
