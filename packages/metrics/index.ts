@@ -77,6 +77,7 @@ export function groupDatasetRows(dataset: Dataset, rows: DataRow[]): DataRow[] {
   const groupBy = dataset.groupBy
   if (!groupBy?.enabled) return rows
   const fields = activeFields(dataset).filter(field => !field.formula)
+  const fieldsById = new Map(fields.map(field => [field.id, field]))
   const groups = new Map<string, { code: string; name: string; rows: DataRow[]; source?: string; level?: DataRow['level']; parent?: string; village?: DataRow['village'] }>()
   for (const row of rows) {
     let code: string
@@ -99,6 +100,12 @@ export function groupDatasetRows(dataset: Dataset, rows: DataRow[]): DataRow[] {
     for (const field of fields) {
       if (groupBy.key !== joinIdentity && field.id === groupBy.key) {
         values[field.id] = group.name
+        continue
+      }
+      if (field.match) {
+        const target = fieldsById.get(field.match.field)
+        const flags = group.rows.map(item => target && matchesFilter(item.values[target.id], target, field.match!) ? 1 : 0)
+        values[field.id] = aggregateRowValues(field, flags, groupBy.rules[field.id] ?? 'sum')
         continue
       }
       const op = groupBy.rules[field.id] ?? defaultRowAggregationOp(field)
@@ -140,9 +147,11 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
   const matchFields = activeFields(dataset).filter(field => field.match && !field.formula)
   return { ...data, rows: data.rows.map(row => {
     const values = { ...row.values }
-    for (const field of matchFields) {
-      const target = fieldsById.get(field.match!.field)
-      values[field.id] = target && matchesFilter(values[target.id], target, field.match!) ? 1 : 0
+    if (!dataset.groupBy?.enabled) {
+      for (const field of matchFields) {
+        const target = fieldsById.get(field.match!.field)
+        values[field.id] = target && matchesFilter(values[target.id], target, field.match!) ? 1 : 0
+      }
     }
     for (const [id, formula] of formulas) values[id] = evaluate(formula, values).value
     return { ...row, values }
