@@ -115,7 +115,13 @@ export function SourceWorkbench({ detail, sources, mappings, locked, save }: {
   const [error, setError] = useState('')
   const heading = useId()
   const limit = detail.draft.datasets.length >= 8
-  const choices = sources.filter(source => source.dataset && (source.file || detail.preview?.data[source.id]))
+  const joinedChoices: SourceInput[] = detail.draft.datasets
+    .filter(dataset => dataset.join && detail.preview?.data[dataset.id])
+    .map(dataset => ({ id: dataset.id, label: dataset.label, dataset }))
+  const choices = [
+    ...sources.filter(source => source.dataset && (source.file || detail.preview?.data[source.id])),
+    ...joinedChoices,
+  ]
   const linkSources = keys.map(key => choices.find(source => source.id === key.dataset))
   const sourceFiles = linkSources.map(source => source?.file)
   const sameInput = sourceFiles.every(Boolean) || sourceFiles.every(file => !file)
@@ -219,7 +225,9 @@ export function SourceWorkbench({ detail, sources, mappings, locked, save }: {
       <h3>Hubungan tersimpan</h3>
       <div className="source-table-grid">{detail.draft.datasets.flatMap(dataset => dataset.join ? [<div className="saved-join form-stack" key={dataset.id}>
         <p><Link2 size={16} aria-hidden="true" /><span>{detail.draft.datasets.find(item => item.id === dataset.join?.left.dataset)?.label} · {keyName(dataset.join.left)} → {detail.draft.datasets.find(item => item.id === dataset.join?.right.dataset)?.label} · {keyName(dataset.join.right)}</span></p>
-        <SourceCard source={{ id: dataset.id, label: dataset.label, dataset }} detail={detail} editable={editable} locked={locked || joining} linking={false}
+        <SourceCard source={{ id: dataset.id, label: dataset.label, dataset }} detail={detail} editable={editable} locked={locked || joining}
+          linking={linking && choices.some(item => item.id === dataset.id)} selectedKey={keys.find(key => key.dataset === dataset.id)?.field}
+          pick={field => pick({ dataset: dataset.id, field })} connect={connect}
           sample={linked?.dataset.id === dataset.id ? linked.result.rows : undefined}
           save={next => save({ ...detail.draft, datasets: detail.draft.datasets.map(item => item.id === dataset.id ? next : item) })} />
       </div>] : [])}</div>

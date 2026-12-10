@@ -53,7 +53,7 @@ export function audit(records: Records, user: string, action: string, dashboard:
 export function datasetSignature(definition: Definition) {
   const signatures = definition.datasets.map(dataset => {
     const enabled = activeFields(dataset).toSorted((a, b) => a.id.localeCompare(b.id))
-    const fields = enabled.map(({ id, unit, scale, formula, derived }) => [id, unit, scale, formula, derived])
+    const fields = enabled.map(({ id, unit, scale, formula, derived, match }) => [id, unit, scale, formula, derived, match])
     const signature: unknown[] = [dataset.id, dataset.grain, fields]
     if (dataset.join) signature.push([dataset.join.left, dataset.join.right, enabled.map(field => [field.id, dataset.join!.columns[field.id]])])
     if (dataset.groupBy?.enabled) signature.push(['groupBy', dataset.groupBy.key, enabled.map(field => [field.id, dataset.groupBy!.rules[field.id] ?? null])])

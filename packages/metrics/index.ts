@@ -117,10 +117,33 @@ export function groupDatasetRows(dataset: Dataset, rows: DataRow[]): DataRow[] {
   return result
 }
 
+function matchesFilter(val: Value | undefined, field: Field, filter: CardFilter): boolean {
+  if (val === null || val === undefined || val === '') return false
+  const rawNum = typeof filter.value === 'number' ? filter.value : Number(String(filter.value).replace(/\s*%$/, '').replace(',', '.'))
+  const threshold = field.unit === 'percent' && Number.isFinite(rawNum) && Math.abs(rawNum) > 1 ? rawNum / 100 : rawNum
+  if (isNumericUnit(field.unit) && typeof val === 'number' && Number.isFinite(threshold)) {
+    return filter.op === 'gte' ? val >= threshold - 1e-9
+      : filter.op === 'gt' ? val > threshold + 1e-9
+      : filter.op === 'lte' ? val <= threshold + 1e-9
+      : filter.op === 'lt' ? val < threshold - 1e-9
+      : filter.op === 'eq' ? Math.abs(val - threshold) <= 1e-9
+      : Math.abs(val - threshold) > 1e-9
+  }
+  const needle = String(filter.value).trim().toLowerCase()
+  const text = String(val).trim().toLowerCase()
+  return filter.op === 'neq' ? text !== needle : text === needle
+}
+
 export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData {
   const formulas = compileFormulas(dataset)
+  const fieldsById = new Map(activeFields(dataset).map(field => [field.id, field]))
+  const matchFields = activeFields(dataset).filter(field => field.match && !field.formula)
   return { ...data, rows: data.rows.map(row => {
     const values = { ...row.values }
+    for (const field of matchFields) {
+      const target = fieldsById.get(field.match!.field)
+      values[field.id] = target && matchesFilter(values[target.id], target, field.match!) ? 1 : 0
+    }
     for (const [id, formula] of formulas) values[id] = evaluate(formula, values).value
     return { ...row, values }
   }) }

@@ -29,6 +29,7 @@ const fieldSchema = z.object({
   scale: z.enum(['fraction', 'percentage']).optional(), nullable: z.boolean().default(true),
   public: z.boolean().default(true), derived: z.boolean().optional(), enabled: z.boolean().optional(),
   formula: z.string().trim().min(1).max(256).optional(),
+  match: cardFilterSchema.optional(),
 })
 export const joinIdentity = '$row'
 const joinKey = z.object({ dataset: idSchema, field: z.union([idSchema, z.literal(joinIdentity)]) })
@@ -110,13 +111,20 @@ export const definitionSchema = z.object({
     const leftSource = datasets.get(left.dataset), rightSource = datasets.get(right.dataset)
     const leftField = leftSource && activeFields(leftSource).find(field => field.id === left.field)
     const rightField = rightSource && activeFields(rightSource).find(field => field.id === right.field)
-    if (!leftSource || !rightSource || left.dataset === right.dataset || leftSource.join || rightSource.join || (!dataset.groupBy?.enabled && dataset.grain !== leftSource.grain) ||
+    const hasCycle = (start: string, target: string, seen = new Set<string>()): boolean => {
+      if (start === target) return true
+      if (seen.has(start)) return false
+      seen.add(start)
+      const ds = datasets.get(start)
+      return Boolean(ds?.join && (hasCycle(ds.join.left.dataset, target, seen) || hasCycle(ds.join.right.dataset, target, seen)))
+    }
+    if (!leftSource || !rightSource || left.dataset === right.dataset || hasCycle(left.dataset, dataset.id) || hasCycle(right.dataset, dataset.id) || (!dataset.groupBy?.enabled && dataset.grain !== leftSource.grain) ||
       left.field !== joinIdentity && !leftField || right.field !== joinIdentity && !rightField) {
       issue(`Pilih dua sumber dan kolom kunci yang aktif untuk ${dataset.label}.`)
       continue
     }
     for (const field of fields) {
-      if (field.formula) continue
+      if (field.formula || field.match) continue
       const column = columns[field.id]
       const source = column && (column.side === 'left' ? leftSource : rightSource)
       const input = source && activeFields(source).find(item => item.id === column.field)

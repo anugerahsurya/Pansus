@@ -479,7 +479,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
   }
   const keys = pair ?? (mapping.region ? [normalize(mapping.region)] : isPerson ? personHeaders : codedGrain === 'sub_sls' ? subSlsHeaders : regionHeaders)
   if (!pair && !mapping.region && (isRecord || codedGrain && codedGrain !== 'sub_sls')) invalid('IDENTITY_REQUIRED', 'Pilih kolom identitas atau kode BPS untuk sumber ini.', file.name)
-  const inputFields = activeFields(dataset).filter(field => !field.formula && !field.derived)
+  const inputFields = activeFields(dataset).filter(field => !field.formula && !field.derived && !field.match)
   const statuses = inputFields.filter(field => (dataset.id === 'sls' ? slsFields : statusFields).includes(field.id))
   const canPivot = pes && statuses.length === inputFields.length && !Object.keys(mapping.columns ?? {}).length
   const isLong = (headers: string[]) => canPivot && headers.some(header => statusHeaders.includes(header)) && headers.some(header => countHeaders.includes(header))
@@ -600,7 +600,7 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     if (lookup.has(key)) invalid('DUPLICATE_JOIN_KEY', `Kunci pada tabel pasangan untuk ${dataset.label} berulang. Pilih kolom lain yang unik.`, row.source)
     lookup.set(key, row)
   }
-  const fields = activeFields(dataset).filter(field => !field.formula)
+  const fields = activeFields(dataset).filter(field => !field.formula && !field.match)
   let matched = 0
   const rows = left.rows.map(row => {
     const other = lookup.get(valueKey(row, join.left.field))
@@ -803,10 +803,17 @@ export function normalizeUpload(template: TemplateId, datasets: Dataset[], files
     if (same) invalid('DUPLICATE_INPUT', 'Berkas Non-UB dan UB berisi nilai yang sama. Periksa pilihan berkas.')
     if (files.sls_detail) data.sls.detail = readSlsDetail(files.sls_detail, data.sls, mappings.sls_detail ?? {})
   }
-  for (const dataset of datasets.filter(item => item.join)) {
-    const joined = joinDataset(dataset, data)
-    data[dataset.id] = joined.data
-    if (joined.unmatched) warnings.push({ code: 'UNMATCHED_JOIN_ROWS', message: `${dataset.label}: ${joined.unmatched} baris dari tabel utama tidak punya pasangan. Kolom pasangannya dikosongkan.` })
+  const joinedDatasets = datasets.filter(item => item.join)
+  const resolvedJoins = new Set<string>()
+  for (let pass = 0; pass < joinedDatasets.length; pass++) {
+    for (const dataset of joinedDatasets) {
+      if (resolvedJoins.has(dataset.id)) continue
+      if (!data[dataset.join!.left.dataset] || !data[dataset.join!.right.dataset]) continue
+      const joined = joinDataset(dataset, data)
+      data[dataset.id] = joined.data
+      resolvedJoins.add(dataset.id)
+      if (joined.unmatched) warnings.push({ code: 'UNMATCHED_JOIN_ROWS', message: `${dataset.label}: ${joined.unmatched} baris dari tabel utama tidak punya pasangan. Kolom pasangannya dikosongkan.` })
+    }
   }
   for (const [id, dataset] of Object.entries(data)) {
     if (template === 'susenas' && !dataset.reported) warnings.push({ code: 'NO_PROVINCE', message: `Rekap provinsi resmi ${id} belum tersedia.` })

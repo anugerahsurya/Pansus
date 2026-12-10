@@ -442,7 +442,39 @@ function FieldEditor({ field, allFields, dashboard, dataset, fixed, configurable
     {!field.derived && <label>Alias judul sumber (pisahkan dengan |)<input key={field.aliases.join(' | ')} defaultValue={field.aliases.join(' | ')} onBlur={event => { const aliases = event.target.value.split('|').map(alias => alias.trim()).filter(Boolean); if (JSON.stringify(aliases) !== JSON.stringify(field.aliases)) onChange({ ...field, aliases }) }} /></label>}
     {configurable && <label className="check"><input type="checkbox" checked={field.enabled !== false} onChange={event => onChange({ ...field, enabled: event.target.checked ? undefined : false })} /> Gunakan kolom</label>}
     <label className="check"><input type="checkbox" checked={field.public} disabled={field.enabled === false} onChange={event => onChange({ ...field, public: event.target.checked })} /> Boleh ditampilkan kepada pembaca</label>
-    {!field.derived && (isNumericUnit(field.unit) || field.formula) && <div className="form-stack"><label>Hitung dengan rumus (opsional)<input value={field.formula ?? ''} maxLength={256} onChange={event => { setError(''); setPreview(undefined); onChange({ ...field, formula: event.target.value || undefined }) }} placeholder="contoh: <kolom_1> * 10 atau round(<selesai> / <target> * 100)" /></label>
+    {!field.derived && field.unit === 'count' && !field.formula && (() => {
+      const otherFields = allFields.filter(item => item.id !== field.id && item.enabled !== false && !item.match)
+      if (!otherFields.length) return null
+      const matchTarget = otherFields.find(item => item.id === field.match?.field)
+      const ops: { value: CardFilterOp; label: string }[] = isNumericUnit(matchTarget?.unit)
+        ? [{ value: 'gte', label: '≥' }, { value: 'gt', label: '>' }, { value: 'eq', label: '=' }, { value: 'lte', label: '≤' }, { value: 'lt', label: '<' }, { value: 'neq', label: '≠' }]
+        : [{ value: 'eq', label: '= (sama dengan)' }, { value: 'neq', label: '≠ (bukan)' }]
+      return <div className="form-stack">
+        <label className="check">
+          <input type="checkbox" checked={Boolean(field.match)} onChange={event => {
+            if (!event.target.checked) onChange({ ...field, match: undefined })
+            else onChange({ ...field, match: { field: otherFields[0].id, op: isNumericUnit(otherFields[0].unit) ? 'gte' : 'eq', value: otherFields[0].unit === 'percent' ? 100 : '' } })
+          }} />
+          <strong>Hitung indikator 1/0 bersyarat (mis. Status = Telah Difinalisasi)</strong>
+        </label>
+        {field.match && <div className="form-stack mapping">
+          <div className="form-columns">
+            <label>Kolom acuan<Select value={field.match.field} options={otherFields.map(item => ({ value: item.id, label: item.label }))} onChange={value => {
+              const target = otherFields.find(item => item.id === value)
+              onChange({ ...field, match: { field: value, op: isNumericUnit(target?.unit) ? 'gte' : 'eq', value: target?.unit === 'percent' ? 100 : '' } })
+            }} /></label>
+            <label>Operator<Select value={field.match.op} options={ops} onChange={value => onChange({ ...field, match: { ...field.match!, op: value as CardFilterOp } })} /></label>
+          </div>
+          <label>Nilai syarat<input value={String(field.match.value)} maxLength={120} placeholder="mis. Telah Difinalisasi atau 100" onChange={event => {
+            const raw = event.target.value
+            const parsed = isNumericUnit(matchTarget?.unit) && /^-?\d+(?:[.,]\d+)?$/.test(raw.trim()) ? Number(raw.trim().replace(',', '.')) : raw
+            onChange({ ...field, match: { ...field.match!, value: parsed } })
+          }} /></label>
+          <p className="muted-text">Bernilai <code>1</code> jika syarat cocok dan <code>0</code> jika tidak — otomatis bisa dijumlahkan (Sum) saat agregasi per petugas/admin.</p>
+        </div>}
+      </div>
+    })()}
+    {!field.derived && !field.match && (isNumericUnit(field.unit) || field.formula) && <div className="form-stack"><label>Hitung dengan rumus (opsional)<input value={field.formula ?? ''} maxLength={256} onChange={event => { setError(''); setPreview(undefined); onChange({ ...field, formula: event.target.value || undefined }) }} placeholder="contoh: <kolom_1> * 10 atau round(<selesai> / <target> * 100)" /></label>
       {numericRefs.length > 0 && <div className="formula-chips" aria-label="Sisipkan kolom ke rumus">
         {numericRefs.map(item => <button key={item.id} type="button" className="formula-chip" onClick={() => {
           setError(''); setPreview(undefined)
