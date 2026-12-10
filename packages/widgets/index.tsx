@@ -405,6 +405,7 @@ type VillageGrouping = { enabled: boolean; onChange: (enabled: boolean) => void 
 function AreaTable({ widget, dataset, report, print, sort, onSort, page, villageGrouping }: { widget: Widget; dataset: Dataset; report: Report; print: boolean; sort?: Sorts[string]; onSort?: (sort: Sorts[string] | undefined) => void; page?: number; villageGrouping?: VillageGrouping }) {
   const [query, setQuery] = useState('')
   const [band, setBand] = useState<ProgressBand | 'all'>('all')
+  const [colFilters, setColFilters] = useState<Record<string, string>>({})
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [fetched, setFetched] = useState<Record<string, DataRow[]>>({})
   const [loading, setLoading] = useState<Set<string>>(new Set())
@@ -415,8 +416,48 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
   const { entity, rowHeader } = rowLabels[dataset.grain]
   const rowLabel = dataset.grain === 'district' ? 'kabupaten/kota' : entity
   const term = query.toLocaleLowerCase('id-ID').trim()
+  const categoryParts = (value: Value): string[] => {
+    if (typeof value !== 'string') return []
+    const trimmed = value.trim()
+    if (!trimmed) return []
+    return trimmed.includes(', ') ? trimmed.split(', ').map(part => part.trim()).filter(Boolean) : [trimmed]
+  }
+  const categoryFilters = useMemo(() => {
+    const result: { id: string; label: string; options: { key: string; label: string; count: number }[] }[] = []
+    for (const id of widget.fields ?? []) {
+      const field = dataset.fields.find(item => item.id === id)
+      if (!field || field.unit !== 'category') continue
+      const counts = new Map<string, { label: string; count: number }>()
+      for (const row of data.rows) {
+        const seen = new Set<string>()
+        for (const part of categoryParts(row.values[id])) {
+          const key = categoryKey(part)
+          if (seen.has(key)) continue
+          seen.add(key)
+          const existing = counts.get(key)
+          if (existing) existing.count++
+          else counts.set(key, { label: part, count: 1 })
+        }
+      }
+      if (counts.size >= 2 && counts.size <= 80) {
+        const options = [...counts.entries()]
+          .map(([key, item]) => ({ key, label: item.label, count: item.count }))
+          .sort((a, b) => a.label.localeCompare(b.label, 'id-ID'))
+        result.push({ id: field.id, label: field.label, options })
+      }
+    }
+    return result
+  }, [widget.fields, dataset.fields, data.rows])
+  const activeColFilters = useMemo(() => Object.entries(colFilters).filter(([, value]) => Boolean(value)), [colFilters])
+  const hasActiveFilters = Boolean(term || band !== 'all' || activeColFilters.length)
+  const filteredBaseRows = useMemo(() => {
+    if (!activeColFilters.length) return data.rows
+    return data.rows.filter(row => activeColFilters.every(([fieldId, selectedKey]) =>
+      categoryParts(row.values[fieldId]).some(part => categoryKey(part) === selectedKey)
+    ))
+  }, [data.rows, activeColFilters])
   const groupingEnabled = villageGrouping?.enabled ?? false
-  const villages = useMemo(() => groupingEnabled ? villageGroups(data.rows, widget, dataset, term) : undefined, [groupingEnabled, data.rows, widget, dataset, term])
+  const villages = useMemo(() => groupingEnabled ? villageGroups(filteredBaseRows, widget, dataset, term) : undefined, [groupingEnabled, filteredBaseRows, widget, dataset, term])
   const areaHeader = groupingEnabled ? 'Desa/kelurahan dan Sub-SLS' : rowHeader
   const searchLabel = subSls ? 'desa, nama SLS, atau kode Sub-SLS' : entity
   const group = widget.progressGroup
@@ -542,7 +583,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)
       ? [parent, ...sorted(villages.children.get(parent.code)!)] : [parent])
     const matches = (row: DataRow) => [row.name, row.code, row.village?.name, row.village?.subdistrict].join(' ').toLocaleLowerCase('id-ID').includes(term)
-    const selected = term ? data.rows.filter(row => matches(row) || data.detail?.some(child => child.code.startsWith(`${row.code}/`) && matches(child))) : data.rows
+    const selected = term ? filteredBaseRows.filter(row => matches(row) || data.detail?.some(child => child.code.startsWith(`${row.code}/`) && matches(child))) : filteredBaseRows
     const visit = (list: DataRow[]): DataRow[] => sorted(list).flatMap(row => {
       const descendants = fetched[row.code] ?? children.get(row.code) ?? []
       if (!print && !expanded.has(row.code) && !term) return [row]
@@ -550,7 +591,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       return [row, ...visit(filtered)]
     })
     return visit(band === 'all' || !group || print ? selected : selected.filter(row => grouped.bands.get(row.code) === band))
-  }, [data, term, sort, print, children, fetched, expanded, band, group, grouped, villages])
+  }, [filteredBaseRows, data.detail, term, sort, print, children, fetched, expanded, band, group, grouped, villages])
   const visibleCount = villages ? [...villages.children.values()].reduce((total, rows) => total + rows.length, 0) : rows.filter(row => !row.parent).length
   const [pageChoice, setPageChoice] = useState<{ rows: typeof rows; index: number }>()
   const pageSize = print ? 40 : 100
@@ -565,12 +606,37 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     onSort?.(next)
   }
   return <article className="panel area-panel" data-widget-id={widget.id}>
-    <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{group && !print && (term || band !== 'all') ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}</p></div>
+    <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{!print && hasActiveFilters ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}{activeColFilters.length > 0 && ' · difilter'}</p></div>
       {!print && <div className="area-actions">
         {villageGrouping && <label className="check village-grouping"><input type="checkbox" checked={groupingEnabled} onChange={event => villageGrouping.onChange(event.target.checked)} /> Kelompokkan per desa/kelurahan</label>}
         <label className="search compact-search"><Search size={16} /><input aria-label={`Cari ${searchLabel} pada ${dataset.label}`} value={query} onChange={event => setQuery(event.target.value)} placeholder={subSls ? 'Cari desa atau Sub-SLS…' : `Cari ${entity}…`} /></label>
       </div>}
     </div>
+    {!print && categoryFilters.length > 0 && <div className="table-category-filters" role="group" aria-label={`Filter kolom kategorik pada ${dataset.label}`}>
+      {categoryFilters.map(filter => {
+        const selected = colFilters[filter.id] ?? ''
+        return <label key={filter.id} className={selected ? 'category-filter active' : 'category-filter'}>
+          <span>{filter.label}</span>
+          <select
+            aria-label={`Filter ${filter.label}`}
+            value={selected}
+            onChange={event => {
+              const next = event.target.value
+              setColFilters(current => {
+                const copy = { ...current }
+                if (next) copy[filter.id] = next
+                else delete copy[filter.id]
+                return copy
+              })
+            }}
+          >
+            <option value="">Semua ({filter.options.length})</option>
+            {filter.options.map(opt => <option key={opt.key} value={opt.key}>{opt.label} ({opt.count})</option>)}
+          </select>
+        </label>
+      })}
+      {activeColFilters.length > 0 && <button type="button" className="text-button category-filter-reset" onClick={() => setColFilters({})}>Reset filter</button>}
+    </div>}
     {!print && group && <>
       <div className="segmented progress-groups" role="group" aria-label="Kelompok progres petugas">
         <button type="button" className={band === 'all' ? 'selected' : ''} aria-pressed={band === 'all'} onClick={() => setBand('all')}>Semua ({data.rows.length})</button>
@@ -624,8 +690,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         </td>
       })}</tr></tfoot>}
     </table></div>
-    {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && (term || band !== 'all') &&
-      <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all') }}>Tampilkan semua</button>}</p>}
+    {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && hasActiveFilters &&
+      <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all'); setColFilters({}) }}>Tampilkan semua</button>}</p>}
     {paginated && <div className="result-pagination" aria-label="Halaman petugas">
       <button className="button subtle" type="button" disabled={pageIndex === 0} onClick={() => setPageChoice({ rows, index: pageIndex - 1 })}>Sebelumnya</button>
       <span role="status">{fmt.format(pageIndex * pageSize + 1)}–{fmt.format(Math.min(rows.length, (pageIndex + 1) * pageSize))} dari {fmt.format(rows.length)}</span>

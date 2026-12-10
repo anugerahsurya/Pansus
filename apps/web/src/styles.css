@@ -936,6 +936,12 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .cell-delta { font-size: .72rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .cell-delta.up { background: var(--positive-bg); color: var(--green-ink); }
 .cell-delta.down { background: var(--negative-bg); color: var(--negative-ink); }
+.table-category-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; padding: 0 16px 12px; }
+.category-filter { display: grid; gap: 3px; min-width: 142px; max-width: 230px; flex: 0 1 auto; }
+.category-filter span { font-size: .74rem; font-weight: 600; color: var(--muted); }
+.category-filter select { min-height: 32px; padding: 4px 26px 4px 9px; font-size: .82rem; border-radius: 7px; }
+.category-filter.active select { border-color: var(--brand); background: var(--selection); color: var(--brand-dark); font-weight: 600; }
+.category-filter-reset { align-self: flex-end; min-height: 32px; font-size: .8rem; padding: 4px 8px; }
 @media screen and (max-width: 767px) {
   html { font-size: 14px; }
 }
