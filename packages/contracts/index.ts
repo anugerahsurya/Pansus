@@ -75,6 +75,7 @@ const widgetSchema = z.object({
   provinceFooter: z.object({ enabled: z.boolean(), rules: z.record(idSchema, ruleSchema) }).optional(),
   progressGroup: z.object({ field: idSchema, target: idSchema.optional() }).optional(),
   deltaFields: z.array(idSchema).max(16).optional(),
+  badgeFields: z.array(idSchema).max(16).optional(),
 })
 export const definitionSchema = z.object({
   schemaVersion: z.literal(1), title: z.string().trim().min(3).max(100),

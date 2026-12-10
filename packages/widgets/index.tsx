@@ -31,6 +31,8 @@ const metricTypes = new Set(['progress', 'kpi'])
 const fieldLabel = (dataset: Dataset, id: string) => dataset.fields.find(field => field.id === id)?.label ?? id
 const bandKeys: ProgressBand[] = ['zero', 'low', 'medium', 'complete', 'unknown']
 const bandCounts = (): Record<ProgressBand, number> => ({ complete: 0, medium: 0, low: 0, zero: 0, unknown: 0 })
+const categoryKey = (value: string) => value.trim().toLocaleLowerCase('id-ID')
+const categoryToneCount = 6
 
 export const widgetLabels: Record<Widget['type'], string> = {
   progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', day_counter: 'Kartu hari kegiatan', schedule: 'Kartu jadwal', link: 'Kartu tautan',
@@ -457,6 +459,18 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     return fields.find(field => /\b(?:nama sls|nama sub sls|nama jorong|jorong|sls)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
       ?? fields.find(field => /\b(?:nama desa|nama kelurahan|desa|kelurahan)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
   }, [dataset.fields])
+  const badgeTones = useMemo(() => {
+    const tones = new Map<string, Map<string, number>>()
+    for (const id of widget.badgeFields ?? []) {
+      const categories = new Set<string>()
+      for (const rows of [data.rows, data.detail ?? []]) for (const row of rows) {
+        const value = row.values[id]
+        if (typeof value === 'string' && value.trim()) categories.add(categoryKey(value))
+      }
+      tones.set(id, new Map([...categories].sort().map((value, index) => [value, index % categoryToneCount])))
+    }
+    return tones
+  }, [data.rows, data.detail, widget.badgeFields])
   const columns = useMemo<ColumnDef<DataRow>[]>(() => [
     { id: 'name', header: areaHeader, accessorFn: row => row.name },
     ...(widget.fields ?? []).map(id => {
@@ -467,6 +481,10 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         accessorFn: (row: DataRow) => row.values[id],
         cell: (context: { getValue: () => unknown; row: { original: DataRow } }) => {
           const val = context.getValue() as Value
+          const tones = badgeTones.get(id)
+          if (tones && field?.unit === 'category' && typeof val === 'string' && val.trim()) {
+            return <span className="category-badge" data-tone={tones.get(categoryKey(val))}>{val}</span>
+          }
           if (field?.unit === 'category' && typeof val === 'string' && val.includes(', ')) {
             const parts = val.split(', ').filter(Boolean)
             if (parts.length > 1) {
@@ -502,7 +520,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       }
     }),
     ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
-  ], [widget.fields, dataset.fields, grouped, group, areaHeader, print, baselineByCode])
+  ], [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones])
   const rows = useMemo(() => {
     const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)

@@ -160,6 +160,48 @@ withAdmin('konfigurasi CSV tersimpan bersama draf dan menolak pemetaan dataset a
   expect(reloaded.mappings.wilayah).toEqual(mapping)
 })
 
+withAdmin('badge kategori tabel tersimpan dan tampil pada snapshot yang sama', async ({ page, request }) => {
+  const definition = templateDefinition('custom')
+  const [dataset] = definition.datasets
+  dataset.fields.push({ id: 'pemeriksa', label: 'Admin Pemeriksa', unit: 'category', aliases: [], nullable: true, public: true })
+  const tableWidget = definition.widgets.find(widget => widget.type === 'table')!
+  tableWidget.fields!.push('pemeriksa')
+  const created = await request.post('/api/admin/dashboards', { headers, data: { template: 'custom' } })
+  const { id } = await created.json()
+  const path = `/api/admin/dashboards/${id}`
+  const { draftRevision } = await (await request.get(path)).json()
+  const configured = await request.patch(`${path}/draft`, { headers, data: { definition, expectedRevision: draftRevision } })
+  expect(configured.ok()).toBeTruthy()
+  const file = Buffer.from('kode wilayah,target,selesai,pemeriksa\n1303,100,40,Admin A\n1304,100,100,Admin B\n1371,100,0,Admin A\n1372,100,0,')
+  const uploaded = await request.post(`${path}/imports`, { headers, multipart: { date: '2026-12-10', time: '08:38', wilayah: { name: 'finalisasi.csv', mimeType: 'text/csv', buffer: file } } })
+  expect(uploaded.ok()).toBeTruthy()
+  const job = await importReady(request, (await uploaded.json()).id)
+  const { proof } = await (await request.post('/api/auth/confirm', { headers, data: { jobId: job.id, password: secret } })).json()
+  const committed = await request.post(`/api/admin/imports/${job.id}/commit`, { headers, data: { proof, hash: job.hash, idempotencyKey: crypto.randomUUID() } })
+  expect(committed.ok()).toBeTruthy()
+  const { snapshotId } = await committed.json()
+
+  await page.goto(`/studio/${id}?tab=editor&section=widgets`)
+  await page.getByRole('button', { name: `Pilih atau seret ${tableWidget.title}` }).click()
+  const badges = page.getByRole('group', { name: 'Badge kategori' })
+  await expect(badges.getByRole('checkbox')).toHaveCount(1)
+  await badges.getByRole('checkbox', { name: 'Admin Pemeriksa' }).check()
+  await expect(page.getByText('Semua perubahan tersimpan', { exact: true })).toBeVisible()
+  await page.goto(`/studio/${id}?tab=preview`)
+  const table = page.getByRole('region', { name: 'Tabel Wilayah', exact: true })
+  const adminA = table.locator('.category-badge').filter({ hasText: 'Admin A' })
+  const adminB = table.locator('.category-badge').filter({ hasText: 'Admin B' })
+  await expect(table.locator('.category-badge')).toHaveCount(3)
+  const tone = await adminA.first().getAttribute('data-tone')
+  await expect(adminA.last()).toHaveAttribute('data-tone', tone!)
+  await expect(adminB).not.toHaveAttribute('data-tone', tone!)
+  await table.getByRole('button', { name: 'Admin Pemeriksa' }).click()
+  await expect(adminA.first()).toHaveAttribute('data-tone', tone!)
+  const state = await (await request.get(path)).json()
+  expect(state.savedInputs.snapshotId).toBe(snapshotId)
+  expect(state.draft.widgets.find((widget: { id: string }) => widget.id === tableWidget.id).badgeFields).toEqual(['pemeriksa'])
+})
+
 withAdmin('unggahan Excel mengaktifkan tombol Gemini dan pop-up progres sampai hasil siap', async ({ page }) => {
   const created = await page.request.post('/api/admin/dashboards', { headers, data: { template: 'custom' } })
   const { id } = await created.json()
