@@ -936,3 +936,27 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .cell-delta { font-size: .72rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .cell-delta.up { background: var(--positive-bg); color: var(--green-ink); }
 .cell-delta.down { background: var(--negative-bg); color: var(--negative-ink); }
+@media screen and (max-width: 767px) {
+  html { font-size: 14px; }
+}
+@media screen and (min-width: 768px) {
+  html { font-size: 12.5px; }
+  .shell { --masthead-height: 52px; grid-template-columns: 192px minmax(0, 1fr); }
+  .site-header { padding: 0 20px; gap: 14px; }
+  .masthead-action { min-height: 34px; min-width: 34px; padding: 0 8px; }
+  .sidebar { padding: 14px 10px 12px; gap: 14px; }
+  .sidebar nav a { min-height: 34px; padding: 5px 9px; gap: 8px; }
+  .main { padding: 18px 24px 26px; }
+  .breadcrumbs { margin-bottom: 12px; }
+  .button, .icon-button { min-height: 33px; padding: 6px 11px; border-radius: 7px; gap: 6px; }
+  .icon-button { width: 34px; padding: 6px; }
+  .select-button select { min-height: 33px; }
+  .hero { margin-bottom: 16px; }
+  .hero-copy { padding: 18px 24px; }
+  .dashboard-grid { gap: 12px; }
+  .section { margin-bottom: 16px; }
+  .metric, .chart, .resource { padding: 15px 17px; }
+  .area-title { padding: 13px 16px 10px; }
+  th, td { padding: 7px 10px; }
+  input:not([type='checkbox']):not([type='radio']), select, textarea { min-height: 34px; padding: 6px 10px; }
+}
