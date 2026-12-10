@@ -141,3 +141,36 @@ test('rincian assignment menyimpan nama berulang dan kosong dengan akses pengelo
   await assert.rejects(monitoring.assignmentDetails(operator, id), { status: 403 })
   await assert.rejects(monitoring.saveAssignmentDetails(admin, id, file, input, 'test'), { status: 409 })
 })
+
+test('baseline delta tetap muncul saat pembaruan intra-hari maupun setelah perubahan skema', async () => {
+  const records = new Records(new Map())
+  const password = 'DeltaUji!2026'
+  const passwordHash = await hash(password, { algorithm: Algorithm.Argon2id })
+  records.put<User>('user:admin', { id: 'admin', role: 'admin', tenant: 'sumbar', email: 'admin@demo.test', name: 'Admin', hash: passwordHash })
+  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records) })
+  const admin = { session: (await monitoring.login('admin@demo.test', password, 'test')).session }
+  const created = await monitoring.create(admin, 'custom', 'Uji Delta')
+  const dashboard = records.get<Dashboard>(`dashboard:${created.id}`)!
+  const dsId = dashboard.draft.datasets[0].id
+  const f1 = dashboard.draft.datasets[0].fields[0].id
+  const makeSnap = (id: string, date: string, time: string, revision: number, value: number, signature: string) => ({
+    id, date, time, revision, signature, demo: false, hash: id, createdAt: `${date}T${time}:00Z`,
+    grains: { [dsId]: dashboard.draft.datasets[0].grain },
+    data: { [dsId]: { rows: [{ code: '1301', name: 'Kepulauan Mentawai', values: { [f1]: value } }] } },
+  })
+  // 1) Same-day two updates (10:00 -> 11:30)
+  records.put(`snapshot:${dashboard.id}:s1`, makeSnap('s1', '2026-12-10', '10:00', 1, 100, 'sig-v1'))
+  records.put(`snapshot:${dashboard.id}:s2`, makeSnap('s2', '2026-12-10', '11:30', 2, 150, 'sig-v1'))
+  dashboard.snapshotIds = ['s1', 's2']
+  records.put(`dashboard:${dashboard.id}`, dashboard)
+  const sameDay = (await monitoring.detail(admin, dashboard.id)).preview!
+  assert.equal(sameDay.baseline?.[dsId]?.rows[0]?.values[f1], 100)
+  assert.deepEqual(sameDay.baselineCondition, { date: '2026-12-10', time: '10:00' })
+  // 2) Next-day update with evolved schema signature still compares against H-1 (11:30)
+  records.put(`snapshot:${dashboard.id}:s3`, makeSnap('s3', '2026-12-11', '09:00', 3, 210, 'sig-v2-evolved'))
+  dashboard.snapshotIds = ['s1', 's2', 's3']
+  records.put(`dashboard:${dashboard.id}`, dashboard)
+  const nextDay = (await monitoring.detail(admin, dashboard.id)).preview!
+  assert.equal(nextDay.baseline?.[dsId]?.rows[0]?.values[f1], 150)
+  assert.deepEqual(nextDay.baselineCondition, { date: '2026-12-10', time: '11:30' })
+})

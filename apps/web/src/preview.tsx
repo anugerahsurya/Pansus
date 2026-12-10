@@ -26,12 +26,13 @@ export function DraftPreview({ detail, draft = detail.draft, inline = false, lay
       if (!definitionSchema.safeParse({ ...identity, widgets: [widget] }).success) unavailable.add(widget.id)
     }
     try {
-      const calculate = (source: SnapshotData): SnapshotData => Object.fromEntries(definition.datasets.map(dataset => {
-        const input = source[dataset.id] ?? { rows: [] }
-        const data = applyFormulas(dataset, input)
-        return [dataset.id, { ...data, detail: dataset.publicDetail ? data.detail : undefined }]
+      const calculate = (source: SnapshotData, keepMissing = true): SnapshotData => Object.fromEntries(definition.datasets.flatMap(dataset => {
+        const input = source[dataset.id]
+        if (!input && !keepMissing) return []
+        const data = applyFormulas(dataset, input ?? { rows: [] })
+        return [[dataset.id, { ...data, detail: dataset.publicDetail ? data.detail : undefined }]]
       }))
-      return { report: { ...base, definition, data: calculate(base.data), baseline: base.baseline && calculate(base.baseline) },
+      return { report: { ...base, definition, data: calculate(base.data, true), baseline: base.baseline && calculate(base.baseline, false) },
         unavailable, error: result.success ? undefined : result.error.issues[0]?.message }
     } catch (failure) {
       return { report: { ...base, definition, data: {}, baseline: null }, unavailable: new Set(definition.widgets.map(widget => widget.id)), error: (failure as Error).message }

@@ -289,8 +289,8 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
         return <>
           <dl className="detail-facts">
             <div><dt>Nilai saat ini</dt><dd>{shown(value, result.percent ? 'percent' : 'number')}</dd></div>
-            <div><dt>H−1{previous && ` · ${conditionDate(previousDay(report.condition.date))}`}</dt><dd>{shown(h1, result.percent ? 'percent' : 'number')}</dd></div>
-            <div><dt>Perubahan H−1</dt><dd>{deltaLabel}</dd></div>
+            <div><dt>Pembanding{previous && ` · ${conditionDate(report.baselineCondition?.date ?? previousDay(report.condition.date))}${report.baselineCondition?.date === report.condition.date ? ` ${report.baselineCondition.time} WIB` : ''}`}</dt><dd>{shown(h1, result.percent ? 'percent' : 'number')}</dd></div>
+            <div><dt>Perubahan</dt><dd>{deltaLabel}</dd></div>
           </dl>
           <p>{methodText}</p>
           {comparisonReason && <p>{comparisonReason}</p>}
@@ -565,9 +565,12 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                 if (field.unit === 'percent') deltaText = `${sign}${deltaFmt.format(diff * 100)} pp`
                 else if (prev !== 0) deltaText = `${sign}${deltaFmt.format((diff / Math.abs(prev)) * 100)}%`
                 else deltaText = `${sign}${fmt.format(diff)}`
+                const prevLabel = report.baselineCondition
+                  ? `Sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
+                  : `Sebelumnya: ${shown(prev, field.unit)}`
                 return <div className="cell-metric">
                   <span>{formatted}</span>
-                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={`Sebelumnya: ${shown(prev, field.unit)}`}>{deltaText}</small>
+                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{deltaText}</small>
                 </div>
               }
             }
@@ -577,7 +580,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       }
     }),
     ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
-  ], [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones])
+  ], [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones, report.baselineCondition])
   const rows = useMemo(() => {
     const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)

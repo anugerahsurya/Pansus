@@ -512,7 +512,7 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
     </div>
     {(dataWidget || widget.type === 'text') && <label>Dataset<Select value={widget.dataset ?? (widget.type === 'text' ? dataset?.id ?? '' : '')} options={[{ value: '', label: 'Pilih dataset' }, ...definition.datasets.map(d => ({ value: d.id, label: d.label }))]} onChange={value => {
       setPendingGroup(undefined)
-      onChange({ ...widget, dataset: value || undefined, field: undefined, fields: [], target: undefined, formula: undefined, progressGroup: undefined, badgeFields: undefined, provinceFooter: widget.provinceFooter && { enabled: widget.provinceFooter.enabled, rules: {} } })
+      onChange({ ...widget, dataset: value || undefined, field: undefined, fields: [], target: undefined, formula: undefined, progressGroup: undefined, deltaFields: undefined, badgeFields: undefined, provinceFooter: widget.provinceFooter && { enabled: widget.provinceFooter.enabled, rules: {} } })
     }} /></label>}
     {widget.type === 'donut' && <p className="muted-text">Donat cocok untuk 2–{donutCategoryLimit} kategori hitungan yang saling lepas dan membentuk satu total.</p>}
     {widget.type === 'bars' && <p className="muted-text">Grafik ringkas memuat hingga {(widget.fields?.length ?? 0) ? groupedBarLimit : singleBarLimit} {dataset?.grain === 'person' ? 'orang' : 'wilayah'}.{rows != null && rows > ((widget.fields?.length ?? 0) ? groupedBarLimit : singleBarLimit) ? ` Gunakan tabel untuk melihat seluruh ${rows} baris.` : ''}</p>}
@@ -567,7 +567,12 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
     {multiple && <div className="check-grid">{available.filter(field => widget.type !== 'donut' || field.unit === 'count').map(field => <label key={field.id} className="check"><input type="checkbox" checked={widget.fields?.includes(field.id) ?? false} onChange={event => {
       const ids = (widget.fields ?? []).filter(id => id !== field.id)
       if (event.target.checked) ids.push(field.id)
-      onChange({ ...widget, fields: ids, field: undefined, deltaFields: widget.deltaFields?.filter(id => ids.includes(id)),
+      const nextDeltas = widget.deltaFields
+        ? event.target.checked && isNumericUnit(field.unit)
+          ? [...new Set([...widget.deltaFields.filter(id => ids.includes(id)), field.id])]
+          : widget.deltaFields.filter(id => ids.includes(id))
+        : undefined
+      onChange({ ...widget, fields: ids, field: undefined, deltaFields: nextDeltas,
         badgeFields: widget.badgeFields?.filter(id => ids.includes(id)) })
     }} /> {field.label}</label>)}</div>}
     {badgeOptions.length > 0 && <fieldset className="form-stack bare-fieldset">

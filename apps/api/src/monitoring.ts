@@ -303,25 +303,49 @@ export class Monitoring {
     const history = dashboard.releaseIds.map(id => db.get<Release>(releaseKey(dashboard, id))!)
       .filter(item => dashboard.visibility !== 'public' || !hasPersonalRows(item.definition))
       .sort((a, b) => byCondition(b, a) || b.version - a.version)
+    const isEarlier = (item: Snapshot) => item.id !== snapshot.id && item.demo === snapshot.demo && (byCondition(item, snapshot) < 0 || (byCondition(item, snapshot) === 0 && item.revision < snapshot.revision))
+    const sortDesc = (items: Snapshot[]) => [...items].sort((a, b) => byCondition(b, a) || b.revision - a.revision)
+    const pickFrom = (items: Snapshot[], allowSameDay: boolean): Snapshot | undefined => {
+      const sorted = sortDesc(items.filter(isEarlier))
+      const prevDay = sorted.filter(item => item.date === previous)
+      const earlierDays = sorted.filter(item => item.date < snapshot.date)
+      const sameDay = allowSameDay ? sorted.filter(item => item.date === snapshot.date) : []
+      return prevDay.find(item => item.signature === snapshot.signature)
+        ?? prevDay[0]
+        ?? earlierDays.find(item => item.signature === snapshot.signature)
+        ?? earlierDays[0]
+        ?? sameDay.find(item => item.signature === snapshot.signature)
+        ?? sameDay[0]
+    }
+    const allSnapshots = dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).filter((item): item is Snapshot => Boolean(item))
     let baseline: Snapshot | undefined
     if (release) {
-      const entry = history.find(item => item.date === previous) ?? history.find(item => item.date < snapshot.date)
-      if (entry) baseline = db.get<Snapshot>(snapshotKey(dashboard, entry.snapshotId))
+      const releaseSnapshots = history.filter(item => item.id !== release.id).map(item => db.get<Snapshot>(snapshotKey(dashboard, item.snapshotId))).filter((item): item is Snapshot => Boolean(item))
+      baseline = pickFrom(releaseSnapshots, false)
+        ?? pickFrom(allSnapshots, false)
+        ?? pickFrom(releaseSnapshots, true)
+        ?? pickFrom(allSnapshots, true)
     } else {
-      const earlier = dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))!)
-        .filter(item => item.date < snapshot.date && item.demo === snapshot.demo)
-        .sort((a, b) => byCondition(b, a) || b.revision - a.revision)
-      baseline = earlier.find(item => item.date === previous && item.signature === snapshot.signature)
-        ?? earlier.find(item => item.signature === snapshot.signature)
-        ?? earlier[0]
+      baseline = pickFrom(allSnapshots, true)
     }
-    const compatible = baseline && baseline.signature === snapshot.signature && baseline.demo === snapshot.demo ? baseline : null
+    const baselineData: SnapshotData = baseline ? snapshotData(definition, baseline, !!release) : {}
+    // Per-dataset fallback: if a newly-added dataset is missing from the primary baseline, fall back to the latest earlier snapshot that has it.
+    const earlierSnapshots = sortDesc(allSnapshots.filter(isEarlier))
+    for (const dataset of definition.datasets) {
+      if (baselineData[dataset.id]) continue
+      const fallback = earlierSnapshots.find(item => item.data[dataset.id] && sameGrain(item, dataset))
+      if (!fallback) continue
+      const single = snapshotData({ ...definition, datasets: [dataset] }, fallback, !!release)
+      if (single[dataset.id]) baselineData[dataset.id] = single[dataset.id]
+    }
+    const hasBaseline = Object.keys(baselineData).length > 0
     return {
       id: dashboard.id, slug: dashboard.slug, template: dashboard.template, demo: snapshot.demo,
       definition: release ? publicDefinition(definition) : definition, condition: { date: snapshot.date, time: snapshot.time },
-      data: snapshotData(definition, snapshot, !!release), baseline: compatible ? snapshotData(definition, compatible, !!release) : null,
+      data: snapshotData(definition, snapshot, !!release), baseline: hasBaseline ? baselineData : null,
+      baselineCondition: hasBaseline && baseline ? { date: baseline.date, time: baseline.time } : null,
       collection: definition.widgets.some(widget => widget.type === 'schedule') ? snapshot.collection : undefined,
-      baselineReason: compatible ? null : baseline ? 'Definisi atau sumber H−1 berbeda.' : 'Kondisi H−1 belum tersedia.',
+      baselineReason: hasBaseline ? null : baseline ? 'Definisi atau sumber H−1 berbeda.' : 'Kondisi H−1 belum tersedia.',
       currentRelease: release?.id ?? '', history: history.map(({ id, date, time, createdAt, version }) => ({ id, date, time, createdAt, version })),
       activityStatus: dashboard.activityStatus, closedAt: dashboard.closedAt,
     }

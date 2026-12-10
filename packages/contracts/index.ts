@@ -206,7 +206,7 @@ export type TemplateId = typeof templateIds[number]
 export type ReleaseSummary = Condition & { id: string; version: number; createdAt: string }
 export type Report = {
   id: string; slug: string; definition: Definition; template: TemplateId; demo: boolean; condition: Condition;
-  data: SnapshotData; baseline: SnapshotData | null; baselineReason: string | null; history: ReleaseSummary[];
+  data: SnapshotData; baseline: SnapshotData | null; baselineCondition?: Condition | null; baselineReason: string | null; history: ReleaseSummary[];
   collection?: CollectionReport[];
   currentRelease: string; activityStatus: 'active' | 'closed'; closedAt: string | null;
 }
