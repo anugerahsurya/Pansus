@@ -535,6 +535,17 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                   <td><div id="batch-selection" className="upload-file-names" aria-live="polite">{batch.length}/3 dipilih{batch.map((file, index) => <small key={index}>{file.name}</small>)}</div></td>
                   <td><label className="button primary input-picker">Pilih berkas<input aria-label="Tiga ekspor progres PES" aria-describedby="batch-selection" type="file" multiple accept={tabularFormats} onChange={event => { invalidateCheck(); setBatch(Array.from(event.target.files ?? [])) }} /></label></td>
                 </tr>}
+                {!assignment && !auto && slots.length > 1 && <tr>
+                  <th scope="row">Satu workbook Excel untuk semua sumber<small>Pilih 1 berkas .xlsx jika semua sumber berada pada sheet berbeda dalam berkas yang sama.</small></th>
+                  <td className="upload-file-name">Otomatis mengisi {slots.length} sumber sekaligus</td>
+                  <td><label className="button subtle input-picker">Pilih 1 berkas<input aria-label="Pilih satu berkas Excel untuk semua sumber" type="file" accept=".xlsx,.xls" onChange={event => {
+                    const picked = event.target.files?.[0]
+                    if (!picked) return
+                    invalidateCheck()
+                    setFiles(current => ({ ...current, ...Object.fromEntries(slots.map(slot => [slot.id, picked])) }))
+                    event.target.value = ''
+                  }} /></label></td>
+                </tr>}
                 {!assignment && slots.filter(slot => !auto || slot.id === 'sls_detail').map(slot => {
                   const savedFile = matchingInputs?.files[slot.id]
                   const converted = convertedDownloads[slot.id]
