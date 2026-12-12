@@ -144,8 +144,8 @@ function matchesFilter(val: Value | undefined, field: Field, filter: CardFilter)
 export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData {
   const formulas = compileFormulas(dataset)
   const fieldsById = new Map(activeFields(dataset).map(field => [field.id, field]))
-  const matchFields = activeFields(dataset).filter(field => field.match && !field.formula)
-  const statusFields = activeFields(dataset).filter(field => field.statusRules?.length && !field.formula)
+  const matchFields = activeFields(dataset).filter(field => field.match && !field.formula && !field.derived)
+  const statusFields = activeFields(dataset).filter(field => field.statusRules?.length && !field.formula && !field.derived)
   return { ...data, rows: data.rows.map(row => {
     const values = { ...row.values }
     if (!dataset.groupBy?.enabled) {

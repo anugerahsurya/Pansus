@@ -160,7 +160,7 @@ export function SourceWorkbench({ detail, sources, mappings, locked, save }: {
     const dataset: Dataset = {
       id: `join_${crypto.randomUUID().slice(0, 8)}`, label: datasetLabel, grain: linkSources[0].dataset.grain,
       fields: selected.map(({ field, side }, index) => ({
-        ...field, id: `gabungan_${index + 1}`, aliases: [], formula: undefined, nullable: true, derived: true,
+        ...field, id: `gabungan_${index + 1}`, aliases: [], formula: undefined, match: undefined, statusRules: undefined, statusDefault: undefined, nullable: true, derived: true,
         label: selected.some((item, at) => index !== at && clean(item.field.label) === clean(field.label))
           ? `${field.label.slice(0, 64)} · ${linkSources[side === 'left' ? 0 : 1]?.label.slice(0, 32)}` : field.label,
       })),

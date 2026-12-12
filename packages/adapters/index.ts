@@ -601,7 +601,7 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     if (lookup.has(key)) invalid('DUPLICATE_JOIN_KEY', `Kunci pada tabel pasangan untuk ${dataset.label} berulang. Pilih kolom lain yang unik.`, row.source)
     lookup.set(key, row)
   }
-  const fields = activeFields(dataset).filter(field => !field.formula && !field.match && !field.statusRules?.length)
+  const fields = activeFields(dataset).filter(field => field.derived || (!field.formula && !field.match && !field.statusRules?.length))
   let matched = 0
   const rows = left.rows.map(row => {
     const other = lookup.get(valueKey(row, join.left.field))
