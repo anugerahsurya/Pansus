@@ -199,7 +199,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   async function addSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const name = String(new FormData(event.currentTarget).get('sourceName') ?? '').trim()
-    if (!name || draftPending || detail.draft.datasets.length >= 8) return
+    if (!name || draftPending || detail.draft.datasets.length >= 16) return
     const source: Dataset = {
       id: `sumber_${crypto.randomUUID().slice(0, 8)}`,
       label: name,
@@ -474,12 +474,12 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
       {setup && custom && <section className="upload-sources form-stack" aria-label="Sumber data">
         <div className="editor-fields-heading">
           <h3>{requiredFiles} sumber data</h3>
-          {detail.canManage && <button type="button" className="button primary" aria-expanded={addingSource} disabled={closed || busy || suggesting || processing || draftPending || detail.draft.datasets.length >= 8} onClick={() => { setAddingSource(!addingSource); setSourceError('') }}><Plus size={16} /> Tambah sumber data</button>}
+          {detail.canManage && <button type="button" className="button primary" aria-expanded={addingSource} disabled={closed || busy || suggesting || processing || draftPending || detail.draft.datasets.length >= 16} onClick={() => { setAddingSource(!addingSource); setSourceError('') }}><Plus size={16} /> Tambah sumber data</button>}
         </div>
         {placeholder && <div className="actions"><Link className="button primary" to="?tab=data">
           Pilih beberapa berkas untuk unggah awal <ArrowRight size={16} aria-hidden="true" />
         </Link></div>}
-        {detail.canManage && detail.draft.datasets.length >= 8 && <p className="muted-text">Batas delapan sumber dan tabel hasil per dashboard tercapai.</p>}
+        {detail.canManage && detail.draft.datasets.length >= 16 && <p className="muted-text">Batas 16 sumber dan tabel hasil per dashboard tercapai.</p>}
         {addingSource && <form className="form-stack" onSubmit={addSource}>
           <label>Nama sumber baru<input name="sourceName" type="text" required maxLength={100} placeholder="Misalnya Progres pencacahan" autoFocus /></label>
           <button className="button primary" disabled={closed || busy || suggesting || processing || draftPending}>Simpan sumber</button>

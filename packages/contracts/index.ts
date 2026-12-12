@@ -20,6 +20,12 @@ export const cardFilterSchema = z.object({
   op: cardFilterOpSchema,
   value: z.union([z.number(), z.string().trim().min(1).max(120)]),
 })
+export const statusRuleSchema = z.object({
+  field: idSchema,
+  op: cardFilterOpSchema,
+  value: z.union([z.number(), z.string().trim().max(120)]),
+  label: z.string().trim().min(1).max(60),
+})
 export const ruleSchema = z.object({
   op: aggregateSchema, numerator: idSchema.optional(), denominator: idSchema.optional(),
 })
@@ -30,6 +36,8 @@ const fieldSchema = z.object({
   public: z.boolean().default(true), derived: z.boolean().optional(), enabled: z.boolean().optional(),
   formula: z.string().trim().min(1).max(256).optional(),
   match: cardFilterSchema.optional(),
+  statusRules: z.array(statusRuleSchema).max(8).optional(),
+  statusDefault: z.string().trim().max(60).optional(),
 })
 export const joinIdentity = '$row'
 const joinKey = z.object({ dataset: idSchema, field: z.union([idSchema, z.literal(joinIdentity)]) })
@@ -84,7 +92,7 @@ export const definitionSchema = z.object({
   period: z.string().trim().min(1).max(60), timezone: z.literal('Asia/Jakarta'),
   theme: z.enum(dashboardThemes),
   heroArt: z.enum(heroArts).optional(),
-  datasets: z.array(datasetSchema).min(1).max(8),
+  datasets: z.array(datasetSchema).min(1).max(16),
   widgets: z.array(widgetSchema).max(24),
 }).superRefine((definition, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: 'custom', message })
@@ -124,7 +132,7 @@ export const definitionSchema = z.object({
       continue
     }
     for (const field of fields) {
-      if (field.formula || field.match) continue
+      if (field.formula || field.match || field.statusRules?.length) continue
       const column = columns[field.id]
       const source = column && (column.side === 'left' ? leftSource : rightSource)
       const input = source && activeFields(source).find(item => item.id === column.field)
@@ -181,6 +189,7 @@ export type Widget = z.infer<typeof widgetSchema>
 export type CardAggregation = z.infer<typeof cardAggregationSchema>
 export type CardFilter = z.infer<typeof cardFilterSchema>
 export type CardFilterOp = z.infer<typeof cardFilterOpSchema>
+export type StatusRule = z.infer<typeof statusRuleSchema>
 export type Rule = z.infer<typeof ruleSchema>
 export type Visibility = z.infer<typeof visibilitySchema>
 export type Value = number | string | null

@@ -35,7 +35,7 @@ const categoryKey = (value: string) => value.trim().toLocaleLowerCase('id-ID')
 const categoryToneCount = 6
 function semanticBadgeTone(value: string): 'success' | 'warning' | 'danger' | undefined {
   const text = categoryKey(value)
-  if (/\b(?:belum|ditolak|rejected|revoked|error|gagal|batal)\b/.test(text)) return 'danger'
+  if (/\b(?:belum|ditolak|reject|rejected|revoked|error|gagal|batal)\b/.test(text)) return 'danger'
   if (/\b(?:telah|sudah|selesai|completed|clean|disetujui|approved|tuntas)\b/.test(text)) return 'success'
   if (/\b(?:siap|proses|sedang|in progress|clerical|review|submitted|menunggu|pending|draft|open)\b/.test(text)) return 'warning'
   return undefined

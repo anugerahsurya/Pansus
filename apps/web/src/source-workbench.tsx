@@ -114,7 +114,7 @@ export function SourceWorkbench({ detail, sources, mappings, locked, save }: {
   const [linked, setLinked] = useState<{ dataset: Dataset; result: JoinResult }>()
   const [error, setError] = useState('')
   const heading = useId()
-  const limit = detail.draft.datasets.length >= 8
+  const limit = detail.draft.datasets.length >= 16
   const joinedChoices: SourceInput[] = detail.draft.datasets
     .filter(dataset => dataset.join && detail.preview?.data[dataset.id])
     .map(dataset => ({ id: dataset.id, label: dataset.label, dataset }))

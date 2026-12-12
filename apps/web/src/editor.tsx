@@ -474,6 +474,59 @@ function FieldEditor({ field, allFields, dashboard, dataset, fixed, configurable
         </div>}
       </div>
     })()}
+    {!field.derived && field.unit === 'category' && !field.formula && (() => {
+      const otherFields = allFields.filter(item => item.id !== field.id && item.enabled !== false && !item.statusRules?.length)
+      if (!otherFields.length) return null
+      const rules = field.statusRules ?? []
+      const updateRule = (idx: number, patch: Partial<{ field: string; op: CardFilterOp; value: number | string; label: string }>) => {
+        const next = rules.map((rule, i) => i === idx ? { ...rule, ...patch } : rule)
+        onChange({ ...field, statusRules: next })
+      }
+      return <div className="form-stack">
+        <label className="check">
+          <input type="checkbox" checked={rules.length > 0} onChange={event => {
+            if (!event.target.checked) onChange({ ...field, statusRules: undefined, statusDefault: undefined })
+            else {
+              const first = otherFields[0]
+              onChange({ ...field, statusRules: [{ field: first.id, op: isNumericUnit(first.unit) ? 'gt' : 'eq', value: isNumericUnit(first.unit) ? 0 : '', label: 'Ada Reject' }], statusDefault: 'Belum Selesai' })
+            }
+          }} />
+          <strong>Status kategori bersyarat (aturan teks otomatis dari kolom lain)</strong>
+        </label>
+        {rules.length > 0 && <div className="form-stack mapping">
+          {rules.map((rule, idx) => {
+            const target = otherFields.find(item => item.id === rule.field)
+            const ops: { value: CardFilterOp; label: string }[] = isNumericUnit(target?.unit)
+              ? [{ value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'eq', label: '=' }, { value: 'lte', label: '≤' }, { value: 'lt', label: '<' }, { value: 'neq', label: '≠' }]
+              : [{ value: 'eq', label: '=' }, { value: 'neq', label: '≠' }]
+            return <div key={idx} className="form-stack">
+              <div className="form-columns">
+                <label>Jika kolom<Select value={rule.field} options={otherFields.map(item => ({ value: item.id, label: item.label }))} onChange={value => {
+                  const nextTarget = otherFields.find(item => item.id === value)
+                  updateRule(idx, { field: value, op: isNumericUnit(nextTarget?.unit) ? 'gt' : 'eq', value: isNumericUnit(nextTarget?.unit) ? 0 : '' })
+                }} /></label>
+                <label>Operator<Select value={rule.op} options={ops} onChange={value => updateRule(idx, { op: value as CardFilterOp })} /></label>
+              </div>
+              <div className="form-columns">
+                <label>Nilai syarat<input value={String(rule.value)} maxLength={120} onChange={event => {
+                  const raw = event.target.value
+                  const parsed = isNumericUnit(target?.unit) && /^-?\d+(?:[.,]\d+)?$/.test(raw.trim()) ? Number(raw.trim().replace(',', '.')) : raw
+                  updateRule(idx, { value: parsed })
+                }} /></label>
+                <label>Label status<input value={rule.label} maxLength={60} placeholder="mis. Approved / Ada Reject" onChange={event => updateRule(idx, { label: event.target.value })} /></label>
+              </div>
+              {rules.length > 1 && <button type="button" className="text-button" onClick={() => onChange({ ...field, statusRules: rules.filter((_, i) => i !== idx) })}>Hapus aturan #{idx + 1}</button>}
+            </div>
+          })}
+          {rules.length < 8 && <button type="button" className="button subtle" onClick={() => {
+            const first = otherFields[0]
+            onChange({ ...field, statusRules: [...rules, { field: first.id, op: isNumericUnit(first.unit) ? 'gte' : 'eq', value: first.unit === 'percent' ? 100 : 1, label: 'Approved' }] })
+          }}>+ Tambah aturan status</button>}
+          <label>Label bawaan (jika tidak ada aturan cocok)<input value={field.statusDefault ?? ''} maxLength={60} placeholder="mis. Belum Selesai" onChange={event => onChange({ ...field, statusDefault: event.target.value || undefined })} /></label>
+          <p className="muted-text">Dievaluasi berurutan dari atas ke bawah per baris; otomatis mendukung Badge kategori berwarna & Filter kolom kategorik.</p>
+        </div>}
+      </div>
+    })()}
     {!field.derived && !field.match && (isNumericUnit(field.unit) || field.formula) && <div className="form-stack"><label>Hitung dengan rumus (opsional)<input value={field.formula ?? ''} maxLength={256} onChange={event => { setError(''); setPreview(undefined); onChange({ ...field, formula: event.target.value || undefined }) }} placeholder="contoh: <kolom_1> * 10 atau round(<selesai> / <target> * 100)" /></label>
       {numericRefs.length > 0 && <div className="formula-chips" aria-label="Sisipkan kolom ke rumus">
         {numericRefs.map(item => <button key={item.id} type="button" className="formula-chip" onClick={() => {

@@ -145,6 +145,7 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
   const formulas = compileFormulas(dataset)
   const fieldsById = new Map(activeFields(dataset).map(field => [field.id, field]))
   const matchFields = activeFields(dataset).filter(field => field.match && !field.formula)
+  const statusFields = activeFields(dataset).filter(field => field.statusRules?.length && !field.formula)
   return { ...data, rows: data.rows.map(row => {
     const values = { ...row.values }
     if (!dataset.groupBy?.enabled) {
@@ -154,6 +155,16 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
       }
     }
     for (const [id, formula] of formulas) values[id] = evaluate(formula, values).value
+    if (!dataset.groupBy?.enabled) {
+      for (const field of statusFields) {
+        let label: string | null = field.statusDefault?.trim() || null
+        for (const rule of field.statusRules ?? []) {
+          const target = fieldsById.get(rule.field)
+          if (target && matchesFilter(values[target.id], target, rule)) { label = rule.label; break }
+        }
+        values[field.id] = label
+      }
+    }
     return { ...row, values }
   }) }
 }

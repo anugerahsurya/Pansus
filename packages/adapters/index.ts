@@ -12,7 +12,7 @@ export type InputFile = { name: string; bytes: Uint8Array }
 const MAX_ROWS = 10_000
 const MAX_COLUMNS = 100
 const regionHeaders = ['kode wilayah', 'kode_wilayah', 'wilayah', 'level_2_full_code', 'kode kab/kota', 'nama kab/kota', 'code', 'kode', 'kabupaten/kota']
-const subSlsHeaders = ['kode_sub_sls', 'kode sub sls', 'kode sub-sls']
+const subSlsHeaders = ['kode_sub_sls', 'kode sub sls', 'kode sub-sls', 'sub sls', 'sub_sls', 'sub-sls', 'subsls']
 const personHeaders = [
   'nama petugas', 'nama petugas lapangan', 'nama pencacah', 'nama pengawas', 'nama pegawai', 'nama peserta',
   'nama operator', 'nama lengkap', 'nama', 'full name', 'name', 'id petugas', 'kode petugas', 'petugas id',
@@ -256,7 +256,8 @@ type BpsGrain = keyof typeof geographicCodeWidths
 function bpsObservation(input: unknown, grain: BpsGrain) {
   if (grain === 'sub_sls' && typeof input !== 'string') return undefined
   const value = typeof input === 'number' && Number.isSafeInteger(input) ? String(input) : typeof input === 'string' ? input.trim() : ''
-  const code = value.replace(/[ ./-]/g, '')
+  const bracket = value.match(/^\[\s*(13\d+)\s*\]/) ?? value.match(/^(13\d{5,15})(?:\s*[-–:|]\s*|\s+\S)/)
+  const code = bracket ? bracket[1] : value.replace(/[ ./-]/g, '')
   return /^13[0-9]+$/.test(code) && code.length === geographicCodeWidths[grain] && findRegion(code.slice(0, 4)) ? code : undefined
 }
 
@@ -479,7 +480,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
   }
   const keys = pair ?? (mapping.region ? [normalize(mapping.region)] : isPerson ? personHeaders : codedGrain === 'sub_sls' ? subSlsHeaders : regionHeaders)
   if (!pair && !mapping.region && (isRecord || codedGrain && codedGrain !== 'sub_sls')) invalid('IDENTITY_REQUIRED', 'Pilih kolom identitas atau kode BPS untuk sumber ini.', file.name)
-  const inputFields = activeFields(dataset).filter(field => !field.formula && !field.derived && !field.match)
+  const inputFields = activeFields(dataset).filter(field => !field.formula && !field.derived && !field.match && !field.statusRules?.length)
   const statuses = inputFields.filter(field => (dataset.id === 'sls' ? slsFields : statusFields).includes(field.id))
   const canPivot = pes && statuses.length === inputFields.length && !Object.keys(mapping.columns ?? {}).length
   const isLong = (headers: string[]) => canPivot && headers.some(header => statusHeaders.includes(header)) && headers.some(header => countHeaders.includes(header))
@@ -600,7 +601,7 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     if (lookup.has(key)) invalid('DUPLICATE_JOIN_KEY', `Kunci pada tabel pasangan untuk ${dataset.label} berulang. Pilih kolom lain yang unik.`, row.source)
     lookup.set(key, row)
   }
-  const fields = activeFields(dataset).filter(field => !field.formula && !field.match)
+  const fields = activeFields(dataset).filter(field => !field.formula && !field.match && !field.statusRules?.length)
   let matched = 0
   const rows = left.rows.map(row => {
     const other = lookup.get(valueKey(row, join.left.field))
