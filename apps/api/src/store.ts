@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MongoClient, type ClientSession, type Collection, type Db } from 'mongodb'
+import { Pool, type PoolClient } from 'pg'
 import { mongoObjects, type Objects } from './objects'
 
 type Entry = { _id: string; value: unknown; revision?: number }
@@ -85,7 +86,90 @@ class MongoStore implements Store {
   }
 }
 
+function postgresObjects(pool: Pool): Objects {
+  return {
+    async put(key, data) {
+      await pool.query(
+        'INSERT INTO monitoring_objects (key, data) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data',
+        [key, Buffer.from(data)],
+      )
+    },
+    async get(key) {
+      const { rows } = await pool.query<{ data: Buffer }>('SELECT data FROM monitoring_objects WHERE key = $1', [key])
+      if (!rows.length) throw new Error('Missing object')
+      return new Uint8Array(rows[0].data)
+    },
+    async remove(key) {
+      await pool.query('DELETE FROM monitoring_objects WHERE key = $1', [key])
+    },
+  }
+}
+
+class PostgresStore implements Store {
+  readonly objects?: Objects
+  constructor(private readonly pool: Pool, serverless: boolean) {
+    if (serverless && !process.env.S3_BUCKET) this.objects = postgresObjects(pool)
+  }
+  private async records(client?: PoolClient) {
+    const runner = client ?? this.pool
+    const { rows } = await runner.query<{ key: string; value: unknown }>(
+      "SELECT key, value FROM monitoring_records WHERE key <> '_serialization'",
+    )
+    return new Records(new Map(rows.map(row => [row.key, row.value])))
+  }
+  async read<T>(action: (records: Records) => T) {
+    return action(await this.records())
+  }
+  async write<T>(action: (records: Records) => T) {
+    const client = await this.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        "INSERT INTO monitoring_records (key, value) VALUES ('_serialization', '0'::jsonb) ON CONFLICT (key) DO NOTHING",
+      )
+      await client.query("SELECT value FROM monitoring_records WHERE key = '_serialization' FOR UPDATE")
+      const records = await this.records(client)
+      const result = action(records)
+      for (const [key, value] of records.changed) {
+        if (value === undefined) {
+          await client.query('DELETE FROM monitoring_records WHERE key = $1', [key])
+        } else {
+          await client.query(
+            'INSERT INTO monitoring_records (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+            [key, JSON.stringify(value)],
+          )
+        }
+      }
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+}
+
 export async function openStore({ serverless = false } = {}): Promise<Store> {
+  const pgUri = process.env.DATABASE_URL || process.env.POSTGRES_URL
+  if (pgUri) {
+    const pool = new Pool({
+      connectionString: pgUri,
+      ssl: /localhost|127\.0\.0\.1/.test(pgUri) ? false : { rejectUnauthorized: false },
+      max: serverless ? 5 : 10,
+      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: 30000,
+    })
+    try {
+      await pool.query('CREATE TABLE IF NOT EXISTS monitoring_records (key TEXT PRIMARY KEY, value JSONB NOT NULL)')
+      await pool.query('CREATE TABLE IF NOT EXISTS monitoring_objects (key TEXT PRIMARY KEY, data BYTEA NOT NULL)')
+      return new PostgresStore(pool, serverless)
+    } catch (error) {
+      await pool.end().catch(() => {})
+      throw error
+    }
+  }
   const uri = process.env.MONGO_URI || process.env.MONGODB_URI
   if (uri) {
     const client = new MongoClient(uri, {
@@ -106,6 +190,6 @@ export async function openStore({ serverless = false } = {}): Promise<Store> {
       throw error
     }
   }
-  if (serverless || process.env.NODE_ENV === 'production') throw new Error('MONGO_URI atau MONGODB_URI replica set wajib untuk mode produksi.')
+  if (serverless || process.env.NODE_ENV === 'production') throw new Error('DATABASE_URL/POSTGRES_URL atau MONGO_URI wajib untuk mode produksi.')
   return new LocalStore(resolve(process.env.MONITORING_DB || '.local/monitoring.sqlite'))
 }

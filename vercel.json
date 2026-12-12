@@ -3,7 +3,6 @@
   "framework": "vite",
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist/web",
-  "regions": ["iad1"],
   "functions": {
     "api/router.mjs": {
       "maxDuration": 60,
