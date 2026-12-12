@@ -21,8 +21,21 @@ export function Shell({ children }: { children: ReactNode }) {
   const standalone = isPublishedPath(pathname)
   const showSidebar = Boolean(user) && !standalone
   const [open, setOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('pansus-sidebar-collapsed') === '1' } catch { return false }
+  })
   const [dark, setDark] = useState(() => document.documentElement.dataset.mode === 'dark')
   const menu = useRef<HTMLButtonElement>(null)
+
+  const toggleSidebar = () => {
+    if (window.innerWidth > 850) {
+      const next = !collapsed
+      setCollapsed(next)
+      try { localStorage.setItem('pansus-sidebar-collapsed', next ? '1' : '0') } catch {}
+    } else {
+      setOpen(!open)
+    }
+  }
   useEffect(() => { setOpen(false) }, [pathname, user?.id])
   useEffect(() => {
     if (!open) return
@@ -48,9 +61,9 @@ export function Shell({ children }: { children: ReactNode }) {
     setDark(!dark)
   }
 
-  return <div className={showSidebar ? 'shell' : 'shell shell-guest'}>
+  return <div className={showSidebar ? (collapsed ? 'shell sidebar-collapsed' : 'shell') : 'shell shell-guest'}>
     <header className="site-header">
-      {showSidebar && <button ref={menu} type="button" className="masthead-action mobile-menu" aria-label={open ? 'Tutup navigasi' : 'Buka navigasi'} aria-expanded={open} aria-controls="navigasi-utama" onClick={() => setOpen(!open)}>{open ? <X size={21} aria-hidden="true" /> : <Menu size={21} aria-hidden="true" />}</button>}
+      {showSidebar && <button ref={menu} type="button" className="masthead-action mobile-menu" aria-label={open ? 'Tutup navigasi' : collapsed ? 'Perlebar panel samping' : 'Kecilkan panel samping'} title={collapsed ? 'Perlebar panel samping' : 'Kecilkan panel samping'} aria-expanded={open} aria-controls="navigasi-utama" onClick={toggleSidebar}>{open ? <X size={21} aria-hidden="true" /> : <Menu size={21} aria-hidden="true" />}</button>}
       {user ? <Link to="/" className="brand" onClick={() => setOpen(false)}>
         <img src="/mark.svg" alt="" width="39" height="39" />
         <span><strong>Pansus</strong><small>Pantau Survei dan Sensus</small></span>
@@ -73,13 +86,13 @@ export function Shell({ children }: { children: ReactNode }) {
     {showSidebar && <aside className={'sidebar' + (open ? ' is-open' : '')}>
       <nav id="navigasi-utama" aria-label="Navigasi utama">
         <ul>
-          <li><NavLink to="/" end onClick={() => setOpen(false)}><Activity aria-hidden="true" /> Ringkasan contoh</NavLink></li>
-          <li><NavLink to="/katalog" onClick={() => setOpen(false)}><LayoutGrid aria-hidden="true" /> Katalog kegiatan</NavLink></li>
-          <li><NavLink to="/template" onClick={() => setOpen(false)}><PanelTop aria-hidden="true" /> Galeri template</NavLink></li>
+          <li><NavLink to="/" end title="Ringkasan contoh" onClick={() => setOpen(false)}><Activity aria-hidden="true" /> Ringkasan contoh</NavLink></li>
+          <li><NavLink to="/katalog" title="Katalog kegiatan" onClick={() => setOpen(false)}><LayoutGrid aria-hidden="true" /> Katalog kegiatan</NavLink></li>
+          <li><NavLink to="/template" title="Galeri template" onClick={() => setOpen(false)}><PanelTop aria-hidden="true" /> Galeri template</NavLink></li>
         </ul>
         {user && (canOpenStudio(user) || user.permissions.users) && <ul className="sidebar-workspace">
-          {canOpenStudio(user) && <li><NavLink to="/studio" onClick={() => setOpen(false)}><BarChart3 aria-hidden="true" /> Studio pengelola</NavLink></li>}
-          {user?.permissions.users && <li><NavLink to="/pengguna" onClick={() => setOpen(false)}><UsersRound aria-hidden="true" /> Kelola pengguna</NavLink></li>}
+          {canOpenStudio(user) && <li><NavLink to="/studio" title="Studio pengelola" onClick={() => setOpen(false)}><BarChart3 aria-hidden="true" /> Studio pengelola</NavLink></li>}
+          {user?.permissions.users && <li><NavLink to="/pengguna" title="Kelola pengguna" onClick={() => setOpen(false)}><UsersRound aria-hidden="true" /> Kelola pengguna</NavLink></li>}
         </ul>}
       </nav>
       <small className="sidebar-footer">© {new Date().getFullYear()} BPS Sumatera Barat</small>
