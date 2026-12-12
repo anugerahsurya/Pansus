@@ -74,6 +74,12 @@ function isDashboardDormant(db: Records, dashboard: Dashboard) {
   return diffDays(latest.date, today) > 3 && dashboard.wokenAt !== today
 }
 function addRelease(db: Records, dashboard: Dashboard, definition: Definition, snapshot: Snapshot) {
+  const existing = dashboard.releaseIds.map(id => db.get<Release>(releaseKey(dashboard, id))).find(item => item && item.snapshotId === snapshot.id)
+  if (existing) {
+    const updated: Release = { ...existing, definition, date: snapshot.date, time: snapshot.time, createdAt: now() }
+    db.put(releaseKey(dashboard, updated.id), updated)
+    return updated
+  }
   const release: Release = { id: randomUUID(), snapshotId: snapshot.id, definition, date: snapshot.date, time: snapshot.time, createdAt: now(), version: dashboard.releaseIds.length + 1 }
   db.put(releaseKey(dashboard, release.id), release)
   dashboard.releaseIds.push(release.id)
@@ -285,9 +291,14 @@ export class Monitoring {
   }
   private addSnapshot(db: Records, dashboard: Dashboard, condition: Condition, data: SnapshotData, fileHash: string, demo: boolean, collection?: CollectionReport[]) {
     const grains = Object.fromEntries(dashboard.draft.datasets.map(dataset => [dataset.id, dataset.grain]))
-    const snapshot: Snapshot = { id: randomUUID(), ...condition, data, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
+    const existingSameDay = !demo
+      ? dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).find(item => item && !item.demo && item.date === condition.date)
+      : undefined
+    const snapshot: Snapshot = existingSameDay
+      ? { ...existingSameDay, ...condition, data, compressedData: undefined, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
+      : { id: randomUUID(), ...condition, data, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
     db.put(snapshotKey(dashboard, snapshot.id), snapshot)
-    dashboard.snapshotIds.push(snapshot.id)
+    if (!existingSameDay) dashboard.snapshotIds.push(snapshot.id)
     dashboard.dormant = false
     dashboard.wokenAt = wibToday()
     // Compress snapshots older than 2 days (keeping the 2 newest uncompressed for fast hot reads).

@@ -853,6 +853,18 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
   .workspace-tabs button { padding-inline: 7px; gap: 5px; }
   .compact-heading { gap: 6px; }
   .studio-panel { padding: 12px; }
+  .area-actions { width: 100%; flex-wrap: wrap; gap: 8px; }
+  .area-actions .compact-search { flex: 1 1 100%; max-width: none; }
+  .area-actions .table-export-button { flex: 1 1 auto; justify-content: center; }
+  .table-category-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 12px 10px; }
+  .category-filter { min-width: 0; max-width: none; width: 100%; }
+  .category-filter-reset { grid-column: 1 / -1; justify-self: start; }
+  .segmented { flex-wrap: wrap; max-width: 100%; }
+  .result-pagination { justify-content: space-between; width: 100%; gap: 6px; padding-inline: 12px; }
+  .global-loading-pill { inset-inline: 12px; inset-block-end: 12px; justify-content: center; }
+}
+@media (max-width: 390px) {
+  .table-category-filters { grid-template-columns: minmax(0, 1fr); }
 }
 @media screen and (min-width: 851px) {
   .shell { --masthead-height: 56px; }
@@ -954,6 +966,9 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .category-filter select { min-height: 32px; padding: 4px 26px 4px 9px; font-size: .82rem; border-radius: 7px; }
 .category-filter.active select { border-color: var(--brand); background: var(--selection); color: var(--brand-dark); font-weight: 600; }
 .category-filter-reset { align-self: flex-end; min-height: 32px; font-size: .8rem; padding: 4px 8px; }
+.studio-directory .check-col { width: 38px; text-align: center; padding-inline: 8px; }
+.studio-directory th.check-col { min-width: 38px; }
+.studio-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; margin-bottom: 12px; background: var(--selection); border-color: var(--brand); }
 .global-loading { position: fixed; inset-block-start: 0; inset-inline: 0; z-index: 60; pointer-events: none; }
 .global-loading-track { height: 3px; width: 100%; background: rgba(15, 76, 129, .14); overflow: hidden; }
 .global-loading-fill { display: block; height: 100%; background: linear-gradient(90deg, var(--brand), var(--bps-green)); transition: width 180ms ease-out; }

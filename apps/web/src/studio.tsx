@@ -31,7 +31,8 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
   const { data, error, loading, reload } = useData<DashboardItem[]>('/admin/dashboards')
   const [query, setQuery] = useState('')
   const [showTrash, setShowTrash] = useState(false)
-  const [selected, setSelected] = useState<{ item: DashboardItem; permanent?: boolean }>()
+  const [selected, setSelected] = useState<{ items: DashboardItem[]; permanent: boolean }>()
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
   const [working, setWorking] = useState(false)
   const [actionError, setActionError] = useState('')
   const [success, setSuccess] = useState('')
@@ -42,24 +43,38 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
   const dashboards = (data ?? []).filter(item => Boolean(item.trashedAt) === showTrash)
   const shown = dashboards.filter(item => [item.title, item.id, item.slug].some(value => value.toLowerCase().includes(term)))
   const trashCount = (data ?? []).filter(item => item.trashedAt).length
-  async function move(item: DashboardItem, trashed: boolean) {
+  const selectedItems = shown.filter(item => checkedIds.has(item.id))
+  const allVisibleChecked = shown.length > 0 && shown.every(item => checkedIds.has(item.id))
+  const toggleCheck = (id: string) => setCheckedIds(current => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  async function moveMany(items: DashboardItem[], trashed: boolean) {
     setWorking(true); setActionError(''); setSuccess('')
     try {
-      await api(`/admin/dashboards/${item.id}/trash`, 'PATCH', { trashed, expectedRevision: item.draftRevision })
+      for (const item of items) {
+        await api(`/admin/dashboards/${item.id}/trash`, 'PATCH', { trashed, expectedRevision: item.draftRevision })
+      }
       dialog.current?.close()
-      setSuccess(trashed ? 'Dashboard dipindahkan ke Sampah.' : 'Dashboard dipulihkan.')
+      setCheckedIds(new Set())
+      setSuccess(trashed ? `${items.length} dashboard dipindahkan ke Sampah.` : `${items.length} dashboard dipulihkan.`)
       reload()
     } catch (failure) {
       setActionError((failure as Error).message)
       reload()
     } finally { setWorking(false) }
   }
-  async function removePermanently(item: DashboardItem) {
+  async function removeManyPermanently(items: DashboardItem[]) {
     setWorking(true); setActionError(''); setSuccess('')
     try {
-      await api(`/admin/dashboards/${item.id}`, 'DELETE')
+      for (const item of items) {
+        await api(`/admin/dashboards/${item.id}`, 'DELETE')
+      }
       dialog.current?.close()
-      setSuccess('Dashboard beserta seluruh data dan berkasnya berhasil dihapus permanen.')
+      setCheckedIds(new Set())
+      setSuccess(`${items.length} dashboard beserta seluruh data dan berkasnya berhasil dihapus permanen.`)
       reload()
     } catch (failure) {
       setActionError((failure as Error).message)
@@ -75,13 +90,24 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
     {data && <>
       <div className="studio-toolbar">
         {!!data.length && <label className="search"><Search size={18} aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari nama dashboard atau ID…" aria-label="Cari dashboard" /></label>}
-        {admin && <div className="studio-actions" role="group" aria-label="Daftar dashboard"><button type="button" className="button" aria-pressed={!showTrash} onClick={() => setShowTrash(false)}>Dashboard</button><button type="button" className="button" aria-pressed={showTrash} onClick={() => setShowTrash(true)}><Trash2 size={16} aria-hidden="true" /> Sampah{trashCount ? ` (${trashCount})` : ''}</button></div>}
+        {admin && <div className="studio-actions" role="group" aria-label="Daftar dashboard"><button type="button" className="button" aria-pressed={!showTrash} onClick={() => { setShowTrash(false); setCheckedIds(new Set()) }}>Dashboard</button><button type="button" className="button" aria-pressed={showTrash} onClick={() => { setShowTrash(true); setCheckedIds(new Set()) }}><Trash2 size={16} aria-hidden="true" /> Sampah{trashCount ? ` (${trashCount})` : ''}</button></div>}
       </div>
+      {admin && selectedItems.length > 0 && <div className="panel studio-bulk-bar" role="region" aria-label="Tindakan massal">
+        <span><strong>{selectedItems.length}</strong> dashboard dipilih</span>
+        <div className="actions">
+          {showTrash ? <>
+            <button type="button" className="button" disabled={working || loading} onClick={() => void moveMany(selectedItems, false)}>Pulihkan ({selectedItems.length})</button>
+            <button type="button" className="button danger-text" disabled={working || loading} onClick={() => { setActionError(''); setSelected({ items: selectedItems, permanent: true }) }}><Trash2 size={15} aria-hidden="true" /> Hapus permanen ({selectedItems.length})</button>
+          </> : <button type="button" className="button danger-text" disabled={working || loading} onClick={() => { setActionError(''); setSelected({ items: selectedItems, permanent: false }) }}><Trash2 size={15} aria-hidden="true" /> Pindahkan ke Sampah ({selectedItems.length})</button>}
+          <button type="button" className="text-button" onClick={() => setCheckedIds(new Set())}>Batal pilih</button>
+        </div>
+      </div>}
       {!shown.length && <div className="panel state-panel"><h2>{term && dashboards.length ? 'Dashboard tidak ditemukan' : showTrash ? 'Sampah kosong' : 'Belum ada dashboard'}</h2></div>}
       {!!shown.length && <div className="panel table-scroll studio-directory" role="region" aria-label="Daftar dashboard" tabIndex={0}>
         <table>
-          <thead><tr><th scope="col">Dashboard</th><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
+          <thead><tr>{admin && <th scope="col" className="check-col"><input type="checkbox" aria-label="Pilih semua dashboard" checked={allVisibleChecked} onChange={event => setCheckedIds(event.target.checked ? new Set(shown.map(item => item.id)) : new Set())} /></th>}<th scope="col">Dashboard</th><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
           <tbody>{shown.map(item => <tr key={item.id}>
+            {admin && <td className="check-col"><input type="checkbox" aria-label={`Pilih ${item.title}`} checked={checkedIds.has(item.id)} onChange={() => toggleCheck(item.id)} /></td>}
             <th scope="row"><div className="studio-list-name"><b>{item.title}</b><small><code>ID {item.id}</code></small>{item.activeRelease && <small>/{item.slug}</small>}</div></th>
             <td><span className="pill">{item.archivedAt ? 'Diarsipkan' : item.activeRelease ? 'Terbit' : 'Draf'}</span>
               {item.activityStatus === 'closed' && <small className="directory-meta">Kegiatan selesai</small>}
@@ -89,8 +115,8 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
               {item.activeRelease && <small className="directory-meta">{accessLabels[item.visibility]}</small>}</td>
             <td><div className="actions directory-actions">
               {showTrash ? <>
-                <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void move(item, false)}>Pulihkan</button>
-                <button type="button" className="button danger-text" aria-label={`Hapus permanen ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => { setActionError(''); setSelected({ item, permanent: true }) }}><Trash2 size={15} aria-hidden="true" /> Hapus permanen</button>
+                <button type="button" className="button" aria-label={`Pulihkan ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => void moveMany([item], false)}>Pulihkan</button>
+                <button type="button" className="button danger-text" aria-label={`Hapus permanen ${item.title}, ID ${item.id}`} disabled={working || loading} onClick={() => { setActionError(''); setSelected({ items: [item], permanent: true }) }}><Trash2 size={15} aria-hidden="true" /> Hapus permanen</button>
               </> :
                 <><Link className="button primary" to={`/studio/${item.id}`} aria-label={`Buka ${item.title}, ID ${item.id}`}>Buka</Link>
                   {admin && <details className="directory-menu" onKeyDown={event => {
@@ -99,7 +125,7 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
                     <button type="button" className="button danger-text" aria-label={`Hapus ${item.title}, ID ${item.id}`} disabled={loading} onClick={event => {
                       const menu = event.currentTarget.closest('details')
                       if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
-                      setActionError(''); setSelected({ item, permanent: false })
+                      setActionError(''); setSelected({ items: [item], permanent: false })
                     }}><Trash2 size={16} aria-hidden="true" /> Pindah ke Sampah</button>
                   </details>}</>}
             </div></td>
@@ -109,16 +135,16 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
     </>}
     <dialog ref={dialog} className="csv-progress-dialog" aria-labelledby="trash-dashboard-title" onCancel={event => { if (working) event.preventDefault() }} onClose={() => { setSelected(undefined); setActionError('') }}>
       {selected && <div className="form-stack">
-        <h2 id="trash-dashboard-title">{selected.permanent ? 'Hapus permanen dashboard?' : 'Hapus dashboard?'}</h2>
-        <p><strong>{selected.item.title}</strong><br /><code>ID {selected.item.id}</code></p>
+        <h2 id="trash-dashboard-title">{selected.permanent ? `Hapus permanen ${selected.items.length} dashboard?` : `Pindahkan ${selected.items.length} dashboard ke Sampah?`}</h2>
+        <p>{selected.items.slice(0, 5).map(item => <span key={item.id}><strong>{item.title}</strong> (<code>{item.id.slice(0, 8)}</code>)<br /></span>)}{selected.items.length > 5 && <small>+{selected.items.length - 5} dashboard lainnya</small>}</p>
         <p>{selected.permanent
-          ? 'Tindakan ini tidak dapat dibatalkan. Seluruh snapshot data, riwayat rilis, dan berkas unggahan dashboard ini akan dihapus permanen untuk menghemat ruang penyimpanan.'
+          ? 'Tindakan ini tidak dapat dibatalkan. Seluruh snapshot data, riwayat rilis, dan berkas unggahan akan dihapus permanen untuk menghemat ruang penyimpanan.'
           : 'Dashboard dipindahkan ke Sampah dan tautan pembacanya berhenti berlaku. Anda bisa memulihkannya atau menghapusnya permanen dari menu Sampah.'}</p>
         {actionError && <Alert>{actionError}</Alert>}
         <div className="actions"><button type="button" className="button" disabled={working} onClick={() => dialog.current?.close()}>Batal</button>
           {selected.permanent
-            ? <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void removePermanently(selected.item)}>{working ? 'Menghapus…' : 'Hapus permanen'}</button>
-            : <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void move(data?.find(item => item.id === selected.item.id) ?? selected.item, true)}>{working ? 'Memindahkan…' : 'Pindahkan ke Sampah'}</button>}
+            ? <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void removeManyPermanently(selected.items)}>{working ? 'Menghapus…' : `Hapus permanen (${selected.items.length})`}</button>
+            : <button type="button" className="button danger-text" disabled={working || loading} onClick={() => void moveMany(selected.items.map(s => data?.find(item => item.id === s.id) ?? s), true)}>{working ? 'Memindahkan…' : `Pindahkan ke Sampah (${selected.items.length})`}</button>}
         </div>
       </div>}
     </dialog>
