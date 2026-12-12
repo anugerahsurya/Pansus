@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { hash as passwordHash, verify, Algorithm } from '@node-rs/argon2'
 import { z } from 'zod'
 import { activeFields, dateSchema, definitionSchema, timeSchema, type AssignmentDetails, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type Report, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
@@ -49,8 +50,28 @@ function safeDefinition(input: unknown) {
   return result.data
 }
 
+function wibToday() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta' }).format(new Date())
+}
+function diffDays(fromDate: string, toDate: string) {
+  const a = Date.parse(`${fromDate}T00:00:00Z`), b = Date.parse(`${toDate}T00:00:00Z`)
+  return Number.isFinite(a) && Number.isFinite(b) ? Math.floor((b - a) / 86_400_000) : 0
+}
+function inflateSnapshot(snapshot: Snapshot): Snapshot {
+  if (!snapshot.compressedData) return snapshot
+  const data = JSON.parse(gunzipSync(Buffer.from(snapshot.compressedData, 'base64')).toString('utf8')) as SnapshotData
+  return { ...snapshot, data }
+}
 function latestSnapshot(db: Records, dashboard: Dashboard): Snapshot | undefined {
   return dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))!).sort((a, b) => Number(a.demo) - Number(b.demo) || byCondition(b, a) || b.revision - a.revision)[0]
+}
+function isDashboardDormant(db: Records, dashboard: Dashboard) {
+  if (dashboard.dormant) return true
+  if (dashboard.autoSleep === false || dashboard.demo) return false
+  const latest = latestSnapshot(db, dashboard)
+  if (!latest) return false
+  const today = wibToday()
+  return diffDays(latest.date, today) > 3 && dashboard.wokenAt !== today
 }
 function addRelease(db: Records, dashboard: Dashboard, definition: Definition, snapshot: Snapshot) {
   const release: Release = { id: randomUUID(), snapshotId: snapshot.id, definition, date: snapshot.date, time: snapshot.time, createdAt: now(), version: dashboard.releaseIds.length + 1 }
@@ -267,6 +288,17 @@ export class Monitoring {
     const snapshot: Snapshot = { id: randomUUID(), ...condition, data, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
     db.put(snapshotKey(dashboard, snapshot.id), snapshot)
     dashboard.snapshotIds.push(snapshot.id)
+    dashboard.dormant = false
+    dashboard.wokenAt = wibToday()
+    // Compress snapshots older than 2 days (keeping the 2 newest uncompressed for fast hot reads).
+    const all = dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).filter((s): s is Snapshot => Boolean(s))
+      .sort((a, b) => byCondition(b, a) || b.revision - a.revision)
+    for (const old of all.slice(2)) {
+      if (!old.compressedData && diffDays(old.date, condition.date) > 2 && Object.keys(old.data ?? {}).length > 0) {
+        const compressedData = gzipSync(JSON.stringify(old.data)).toString('base64')
+        db.put(snapshotKey(dashboard, old.id), { ...old, data: {}, compressedData })
+      }
+    }
     return snapshot
   }
   authorize(db: Records, credentials: Credentials, dashboard: Dashboard) {
@@ -290,19 +322,30 @@ export class Monitoring {
         const release = db.get<Release>(releaseKey(dashboard, dashboard.activeRelease))
         if (!release || (dashboard.visibility === 'public' && hasPersonalRows(release.definition))) return []
         const { title, description, period, satker, theme } = release.definition
-        return [{ slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time }]
+        return [{ slug: dashboard.slug, title, description, period, satker, theme, template: dashboard.template, demo: dashboard.demo, activityStatus: dashboard.activityStatus, date: release.date, time: release.time, dormant: isDashboardDormant(db, dashboard) }]
       }).sort((a, b) => byCondition(b, a) || a.title.localeCompare(b.title, 'id-ID'))
     })
   }
 
-  private report(db: Records, dashboard: Dashboard, release?: Release): Report {
-    const snapshot = release ? db.get<Snapshot>(snapshotKey(dashboard, release.snapshotId)) : latestSnapshot(db, dashboard)
-    if (!snapshot) fail(404, 'DATA_EMPTY', 'Belum ada data kondisi yang bisa ditampilkan.')
+  private report(db: Records, dashboard: Dashboard, release?: Release, ignoreDormant = false): Report {
+    const rawSnapshot = release ? db.get<Snapshot>(snapshotKey(dashboard, release.snapshotId)) : latestSnapshot(db, dashboard)
+    if (!rawSnapshot) fail(404, 'DATA_EMPTY', 'Belum ada data kondisi yang bisa ditampilkan.')
     const definition = release?.definition ?? dashboard.draft
-    const previous = previousDay(snapshot.date)
     const history = dashboard.releaseIds.map(id => db.get<Release>(releaseKey(dashboard, id))!)
       .filter(item => dashboard.visibility !== 'public' || !hasPersonalRows(item.definition))
       .sort((a, b) => byCondition(b, a) || b.version - a.version)
+    if (!ignoreDormant && isDashboardDormant(db, dashboard)) {
+      return {
+        id: dashboard.id, slug: dashboard.slug, template: dashboard.template, demo: rawSnapshot.demo,
+        definition: release ? publicDefinition(definition) : definition, condition: { date: rawSnapshot.date, time: rawSnapshot.time },
+        data: {}, baseline: null, baselineCondition: null, baselineReason: null,
+        currentRelease: release?.id ?? '', history: history.map(({ id, date, time, createdAt, version }) => ({ id, date, time, createdAt, version })),
+        activityStatus: dashboard.activityStatus, closedAt: dashboard.closedAt,
+        dormant: true, dormantReason: `Data dashboard dinonaktifkan sementara karena tidak ada pembaruan lebih dari 3 hari (kondisi terakhir ${rawSnapshot.date}).`,
+      }
+    }
+    const snapshot = inflateSnapshot(rawSnapshot)
+    const previous = previousDay(snapshot.date)
     const isEarlier = (item: Snapshot) => item.id !== snapshot.id && item.demo === snapshot.demo && (byCondition(item, snapshot) < 0 || (byCondition(item, snapshot) === 0 && item.revision < snapshot.revision))
     const sortDesc = (items: Snapshot[]) => [...items].sort((a, b) => byCondition(b, a) || b.revision - a.revision)
     const pickFrom = (items: Snapshot[], allowSameDay: boolean): Snapshot | undefined => {
@@ -328,14 +371,18 @@ export class Monitoring {
     } else {
       baseline = pickFrom(allSnapshots, true)
     }
-    const baselineData: SnapshotData = baseline ? snapshotData(definition, baseline, !!release) : {}
+    const hydratedBaseline = baseline ? inflateSnapshot(baseline) : undefined
+    const baselineData: SnapshotData = hydratedBaseline ? snapshotData(definition, hydratedBaseline, !!release) : {}
     // Per-dataset fallback: if a newly-added dataset is missing from the primary baseline, fall back to the latest earlier snapshot that has it.
     const earlierSnapshots = sortDesc(allSnapshots.filter(isEarlier))
     for (const dataset of definition.datasets) {
       if (baselineData[dataset.id]) continue
-      const fallback = earlierSnapshots.find(item => item.data[dataset.id] && sameGrain(item, dataset))
+      const fallback = earlierSnapshots.find(item => {
+        const hydrated = inflateSnapshot(item)
+        return Boolean(hydrated.data[dataset.id]) && sameGrain(hydrated, dataset)
+      })
       if (!fallback) continue
-      const single = snapshotData({ ...definition, datasets: [dataset] }, fallback, !!release)
+      const single = snapshotData({ ...definition, datasets: [dataset] }, inflateSnapshot(fallback), !!release)
       if (single[dataset.id]) baselineData[dataset.id] = single[dataset.id]
     }
     const hasBaseline = Object.keys(baselineData).length > 0
@@ -343,12 +390,45 @@ export class Monitoring {
       id: dashboard.id, slug: dashboard.slug, template: dashboard.template, demo: snapshot.demo,
       definition: release ? publicDefinition(definition) : definition, condition: { date: snapshot.date, time: snapshot.time },
       data: snapshotData(definition, snapshot, !!release), baseline: hasBaseline ? baselineData : null,
-      baselineCondition: hasBaseline && baseline ? { date: baseline.date, time: baseline.time } : null,
+      baselineCondition: hasBaseline && hydratedBaseline ? { date: hydratedBaseline.date, time: hydratedBaseline.time } : null,
       collection: definition.widgets.some(widget => widget.type === 'schedule') ? snapshot.collection : undefined,
       baselineReason: hasBaseline ? null : baseline ? 'Definisi atau sumber H−1 berbeda.' : 'Kondisi H−1 belum tersedia.',
       currentRelease: release?.id ?? '', history: history.map(({ id, date, time, createdAt, version }) => ({ id, date, time, createdAt, version })),
       activityStatus: dashboard.activityStatus, closedAt: dashboard.closedAt,
     }
+  }
+  async wakeReader(credentials: Credentials, slugOrId: string, selected?: string, idLookup = false) {
+    return this.store.write(db => {
+      const dashboard = idLookup ? db.get<Dashboard>('dashboard:' + slugOrId) : db.list<Dashboard>('dashboard:').find(item => item.slug === slugOrId)
+      if (!dashboard || !this.authorize(db, credentials, dashboard)) fail(404, 'NOT_FOUND', 'Dashboard tidak ditemukan atau akses diperlukan.')
+      dashboard.dormant = false
+      dashboard.wokenAt = wibToday()
+      putDashboard(db, dashboard)
+      const release = db.get<Release>(releaseKey(dashboard, selected || dashboard.activeRelease!))
+      if (!release || (dashboard.visibility === 'public' && hasPersonalRows(release.definition))) fail(404, 'NOT_FOUND', 'Versi laporan tidak ditemukan.')
+      return this.report(db, dashboard, release, true)
+    })
+  }
+  async wakeStudio(credentials: Credentials, id: string) {
+    return this.store.write(db => {
+      const { dashboard } = this.protect(db, credentials, id)
+      dashboard.dormant = false
+      dashboard.wokenAt = wibToday()
+      putDashboard(db, dashboard)
+      return { ok: true }
+    })
+  }
+  async setSleepSettings(credentials: Credentials, id: string, input: { autoSleep?: boolean; dormant?: boolean }) {
+    return this.store.write(db => {
+      const { dashboard } = this.protect(db, credentials, id, true)
+      if (input.autoSleep !== undefined) dashboard.autoSleep = input.autoSleep
+      if (input.dormant !== undefined) {
+        dashboard.dormant = input.dormant
+        dashboard.wokenAt = input.dormant ? null : wibToday()
+      }
+      putDashboard(db, dashboard)
+      return { autoSleep: dashboard.autoSleep ?? true, dormant: isDashboardDormant(db, dashboard) }
+    })
   }
   async reader(credentials: Credentials, slugOrId: string, selected?: string, idLookup = false) {
     return this.store.read(db => {
@@ -364,8 +444,10 @@ export class Monitoring {
     return this.store.read(db => {
       const user = this.requireUser(db, credentials)
       return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && (dashboard.trashedAt ? canManage(db, user, dashboard) : canEdit(db, user, dashboard)))
-        .map(({ id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }) =>
-          ({ id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision }))
+        .map(dashboard => {
+          const { id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision } = dashboard
+          return { id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision, dormant: isDashboardDormant(db, dashboard), lastDate: latestSnapshot(db, dashboard)?.date ?? null }
+        })
     })
   }
   private protect(db: Records, credentials: Credentials, id: string, manage = false) {

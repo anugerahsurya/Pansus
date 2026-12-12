@@ -22,6 +22,7 @@ export function Reader({ demo = false }: { demo?: boolean }) {
   const [includeDetail, setIncludeDetail] = useState(false)
   const downloadMenu = useRef<HTMLDetailsElement>(null)
   const exportScope = useRef(0)
+  const [waking, setWaking] = useState(false)
   const report = request.data
   const preparing = busy || !exportError && (job?.status === 'queued' || job?.status === 'processing')
   useLayoutEffect(() => { exportScope.current++; setJob(undefined); setExportError('') }, [slug, release])
@@ -73,12 +74,23 @@ export function Reader({ demo = false }: { demo?: boolean }) {
       <span role="status" className="sr-only">{request.loading ? 'Memuat kondisi data…' : ''}</span>
       {(job?.error || exportError) && <Alert>{exportError || job?.error}</Alert>}
       <Hero report={report} />
+      {report.dormant ? <div className="panel state-panel">
+        <Alert tone="info">{report.dormantReason || 'Data dashboard dinonaktifkan sementara karena belum diperbarui lebih dari 3 hari.'}</Alert>
+        <div className="actions"><button type="button" className="button primary" disabled={waking} onClick={async () => {
+          setWaking(true)
+          try {
+            await api<Report>(`/d/${slug}/wake${release ? `?release=${encodeURIComponent(release)}` : ''}`, 'POST')
+            request.reload()
+          } finally { setWaking(false) }
+        }}>{waking ? 'Mengaktifkan data…' : 'Aktifkan & muat data sekarang'}</button></div>
+      </div> : <>
       <DashboardWidgets report={report} sorts={sorts} onSort={(id, sort) => {
         setSorts(current => { const next = { ...current }; if (sort) next[id] = sort; else delete next[id]; return next })
         if (job?.status === 'ready') setJob(undefined)
       }} />
       {report.template === 'assignment' && (user?.role === 'admin' || user?.role === 'developer') && (!release || release === report.history[0]?.id) &&
         <ReaderAssignmentDetails key={`${report.id}:${user.id}`} id={report.id} theme={report.definition.theme} />}
+      </>}
       <footer className="page-footer"><span>{report.demo ? 'Data sintetis untuk demonstrasi.' : report.definition.satker}</span>{user && <Link to="/katalog">Lihat katalog kegiatan <ArrowUpRight size={14} /></Link>}</footer>
     </>}
   </>
@@ -133,7 +145,7 @@ export function Catalog() {
 
 function CatalogCards({ items }: { items: CatalogItem[] }) {
   return <div className="catalog-grid">{items.map(item => <article className="panel catalog-card" key={item.slug}>
-      <div className={`catalog-banner theme-${item.theme}`}><BarChart3 size={35} /><span className="catalog-badge">{item.demo ? 'Data sintetis' : item.activityStatus === 'active' ? 'Berjalan' : 'Selesai'}</span></div>
+      <div className={`catalog-banner theme-${item.theme}`}><BarChart3 size={35} /><span className="catalog-badge">{item.demo ? 'Data sintetis' : item.dormant ? 'Data tidur' : item.activityStatus === 'active' ? 'Berjalan' : 'Selesai'}</span></div>
       <div className="catalog-content"><span className="card-satker"><MapPin size={14} /> {item.satker}</span><h3>{item.title}</h3><p>{item.description}</p><div className="catalog-date"><CalendarDays size={16} /> {conditionDate(item.date)} · {item.time} WIB</div><Link className="button" to={`/${item.slug}`}>Buka dashboard <ArrowRight size={16} /></Link></div>
     </article>)}</div>
 }

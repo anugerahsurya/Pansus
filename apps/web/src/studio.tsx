@@ -85,6 +85,7 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
             <th scope="row"><div className="studio-list-name"><b>{item.title}</b><small><code>ID {item.id}</code></small>{item.activeRelease && <small>/{item.slug}</small>}</div></th>
             <td><span className="pill">{item.archivedAt ? 'Diarsipkan' : item.activeRelease ? 'Terbit' : 'Draf'}</span>
               {item.activityStatus === 'closed' && <small className="directory-meta">Kegiatan selesai</small>}
+              {item.dormant && <small className="directory-meta">Data tidur (&gt;3 hari)</small>}
               {item.activeRelease && <small className="directory-meta">{accessLabels[item.visibility]}</small>}</td>
             <td><div className="actions directory-actions">
               {showTrash ? <>
@@ -283,6 +284,10 @@ function Access({ detail, reload, pending, initialData }: { detail: DashboardDet
         {!detail.operators.length && <p className="empty-inline">Belum ada akun operator pada satker ini.</p>}
       </details>
       <details className="panel studio-panel publication-options"><summary>Pengaturan kegiatan</summary>
+        {detail.canManage && <div className="form-stack">
+          <label className="check"><input type="checkbox" disabled={working} checked={detail.autoSleep !== false} onChange={event => action(() => api(`${path}/sleep`, 'PATCH', { autoSleep: event.target.checked }), event.target.checked ? 'Penghematan otomatis (>3 hari) diaktifkan.' : 'Penghematan otomatis dimatikan.')} /> Nonaktifkan data otomatis jika &gt;3 hari tanpa pembaruan</label>
+          <button type="button" className="button subtle" disabled={working} onClick={() => action(() => api(`${path}/sleep`, 'PATCH', { dormant: !detail.preview?.dormant }), detail.preview?.dormant ? 'Data dashboard diaktifkan kembali.' : 'Data dashboard ditidurkan sementara.')}>{detail.preview?.dormant ? 'Aktifkan data sekarang' : 'Tidurkan data sementara'}</button>
+        </div>}
         {detail.canClose && <div className="form-stack"><button className="button" disabled={working} onClick={() => setCloseForm(!closeForm)}>{closed ? 'Buka kembali' : 'Tandai selesai'}</button>
           {closeForm && <form className="form-stack" onSubmit={event => { event.preventDefault(); void action(() => api(`${path}/${closed ? 'reopen' : 'close'}`, 'POST', { expectedActivityRevision: detail.activityRevision, reason: closingReason.trim() || undefined }), closed ? 'Kegiatan dibuka kembali.' : 'Kegiatan ditandai selesai.', () => { setCloseForm(false); setClosingReason('') }) }}>
             {!closed && <Alert tone="info">{detail.preview ? `Kondisi terakhir ${conditionDate(detail.preview.condition.date)} · ${detail.preview.condition.time} WIB. ` : ''}{detail.jobs.filter(job => ['ready', 'uploaded', 'validating'].includes(job.status)).length} unggahan menunggu. Laporan terbit tetap dapat dibaca.</Alert>}

@@ -1,18 +1,34 @@
 import { csvAnalysisStream, type CsvAnalysisEvent, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
 import type { AssignmentDetails, Condition, Definition, Field, Notice, Report, TemplateId, UploadMapping, Values, Visibility } from '../../../packages/contracts/index'
+import { globalLoader } from './loading'
 export type { Account } from '../../../packages/contracts/accounts'
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message) }
 }
+const apiLabel = (url: string, method: string) => {
+  if (url.includes('/upload') || url.includes('/join-preview')) return 'Mengunggah & memeriksa berkas…'
+  if (url.includes('/confirm')) return 'Menerapkan perubahan data…'
+  if (url.includes('/exports')) return 'Menyiapkan ekspor laporan…'
+  if (url.includes('/wake')) return 'Mengaktifkan kembali data dashboard…'
+  if (method !== 'GET') return 'Menyimpan perubahan…'
+  return 'Memuat data…'
+}
 export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const multipart = body instanceof FormData
   const headers: Record<string, string> = { 'X-Monitoring-Request': '1' }
   if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json'
-  const response = await fetch('/api' + url, { method, credentials: 'same-origin', headers, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body) })
-  const data = await response.json().catch(() => null)
-  if (!response.ok || data == null && url !== '/auth/me') throw new ApiError(data?.message ?? 'Layanan belum dapat dihubungi.', response.status, data?.code)
-  return data as T
+  const taskId = globalLoader.begin(apiLabel(url, method))
+  try {
+    globalLoader.step(taskId, multipart ? 30 : 25)
+    const response = await fetch('/api' + url, { method, credentials: 'same-origin', headers, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body) })
+    globalLoader.step(taskId, 75, 'Memproses respons…')
+    const data = await response.json().catch(() => null)
+    if (!response.ok || data == null && url !== '/auth/me') throw new ApiError(data?.message ?? 'Layanan belum dapat dihubungi.', response.status, data?.code)
+    return data as T
+  } finally {
+    globalLoader.end(taskId)
+  }
 }
 
 export async function requestCsvAnalysis(dashboard: string, body: FormData, onProgress: (stage: CsvAnalysisStage) => void): Promise<CsvSuggestion> {
@@ -49,9 +65,9 @@ export async function requestCsvAnalysis(dashboard: string, body: FormData, onPr
     reader.releaseLock()
   }
 }
-export type CatalogItem = Condition & { slug: string; title: string; description: string; satker: string; period: string; theme: string; demo: boolean; activityStatus: 'active' | 'closed'; template: TemplateId }
+export type CatalogItem = Condition & { slug: string; title: string; description: string; satker: string; period: string; theme: string; demo: boolean; activityStatus: 'active' | 'closed'; template: TemplateId; dormant?: boolean }
 export type TemplateInfo = { id: TemplateId; name: string; description: string; definition: Definition }
-export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; draftRevision: number; archivedAt?: string | null; trashedAt?: string | null }
+export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; draftRevision: number; archivedAt?: string | null; trashedAt?: string | null; dormant?: boolean; lastDate?: string | null }
 export type ImportJob = Condition & { id: string; dashboardId: string; draftRevision: number; activityRevision: number; hash: string; status: 'uploaded' | 'validating' | 'ready' | 'invalid' | 'published' | 'failed'; warnings: Notice[]; errors: Notice[]; files: Record<string, string>; createdAt: string;
   assignmentDetailRows?: number;
   differences: { id: string; source?: string; rows: number; detailed?: number; target: number | null; before: number | null; newCodes: string[]; gone: string[]; samples: { code: string; name: string; values: Values }[]; reported?: Values }[];
@@ -62,6 +78,8 @@ export type DashboardDetail = Omit<DashboardItem, 'title'> & {
   draft: Definition; activityRevision: number; closedAt: string | null; canManage: boolean; canClose: boolean; canUpload: boolean; aiAvailable: boolean;
   aiHealth?: GeminiStatus;
   activePersonal?: boolean;
+  autoSleep?: boolean;
+  dormant?: boolean;
   uploadProfile?: 'workbook' | 'auto' | 'separate';
   operators: { id: string; name: string; email: string; assigned: boolean }[]; grants: { id: string; mode: 'link' | 'invite'; email?: string; expires?: number }[];
   mappings: Record<string, UploadMapping>; preview: Report | null; jobs: Pick<ImportJob, 'id' | 'status' | 'date' | 'time' | 'files' | 'createdAt'>[];

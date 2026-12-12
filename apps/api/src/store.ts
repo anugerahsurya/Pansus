@@ -107,15 +107,28 @@ function postgresObjects(pool: Pool): Objects {
 
 class PostgresStore implements Store {
   readonly objects?: Objects
+  private cache: { revision: string; entries: [string, unknown][] } | null = null
   constructor(private readonly pool: Pool, serverless: boolean) {
     if (serverless && !process.env.S3_BUCKET) this.objects = postgresObjects(pool)
   }
   private async records(client?: PoolClient) {
     const runner = client ?? this.pool
+    if (!client && this.cache) {
+      const rev = await runner.query<{ value: unknown }>("SELECT value FROM monitoring_records WHERE key = '_serialization'")
+      const currentRev = rev.rows[0] ? JSON.stringify(rev.rows[0].value) : '0'
+      if (currentRev === this.cache.revision) return new Records(new Map(this.cache.entries))
+    }
     const { rows } = await runner.query<{ key: string; value: unknown }>(
-      "SELECT key, value FROM monitoring_records WHERE key <> '_serialization'",
+      "SELECT key, value FROM monitoring_records",
     )
-    return new Records(new Map(rows.map(row => [row.key, row.value])))
+    let rev = '0'
+    const entries: [string, unknown][] = []
+    for (const row of rows) {
+      if (row.key === '_serialization') rev = JSON.stringify(row.value)
+      else entries.push([row.key, row.value])
+    }
+    if (!client) this.cache = { revision: rev, entries }
+    return new Records(new Map(entries))
   }
   async read<T>(action: (records: Records) => T) {
     return action(await this.records())
@@ -124,10 +137,9 @@ class PostgresStore implements Store {
     const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
-      await client.query(
-        "INSERT INTO monitoring_records (key, value) VALUES ('_serialization', '0'::jsonb) ON CONFLICT (key) DO NOTHING",
+      const { rows: revRows } = await client.query<{ value: unknown }>(
+        "INSERT INTO monitoring_records (key, value) VALUES ('_serialization', '1'::jsonb) ON CONFLICT (key) DO UPDATE SET value = (CASE WHEN jsonb_typeof(monitoring_records.value) = 'number' THEN (monitoring_records.value::text::bigint + 1) ELSE 1 END)::text::jsonb RETURNING value",
       )
-      await client.query("SELECT value FROM monitoring_records WHERE key = '_serialization' FOR UPDATE")
       const records = await this.records(client)
       const result = action(records)
       for (const [key, value] of records.changed) {
@@ -141,6 +153,12 @@ class PostgresStore implements Store {
         }
       }
       await client.query('COMMIT')
+      const nextMap = new Map(this.cache?.entries ?? [])
+      for (const [key, value] of records.changed) {
+        if (value === undefined) nextMap.delete(key)
+        else nextMap.set(key, value)
+      }
+      if (this.cache) this.cache = { revision: JSON.stringify(revRows[0]?.value ?? 0), entries: [...nextMap.entries()] }
       return result
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {})

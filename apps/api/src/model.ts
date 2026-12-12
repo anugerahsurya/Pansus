@@ -17,8 +17,11 @@ export type Dashboard = {
   demoVersion?: number;
   archivedAt?: string | null;
   trashedAt?: string | null;
+  autoSleep?: boolean;
+  dormant?: boolean;
+  wokenAt?: string | null;
 }
-export type Snapshot = Condition & { id: string; data: SnapshotData; collection?: CollectionReport[]; hash: string; demo: boolean; createdAt: string; revision: number; signature: string; grains?: Record<string, Dataset['grain']> }
+export type Snapshot = Condition & { id: string; data: SnapshotData; compressedData?: string; collection?: CollectionReport[]; hash: string; demo: boolean; createdAt: string; revision: number; signature: string; grains?: Record<string, Dataset['grain']> }
 export type Release = Condition & { id: string; snapshotId: string; definition: Definition; createdAt: string; version: number }
 export type ImportJob = Condition & {
   id: string; dashboardId: string; owner: string; hash: string; status: 'uploaded' | 'validating' | 'ready' | 'invalid' | 'published' | 'failed';

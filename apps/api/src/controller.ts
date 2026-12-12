@@ -71,6 +71,15 @@ export class ControllerRoutes {
   @Get('d/:slug') report(@Req() req: Request, @Param('slug') slug: string, @Query('release') release?: string) {
     return this.app.reader(credentials(req), slug, release)
   }
+  @Post('d/:slug/wake') wake(@Req() req: Request, @Param('slug') slug: string, @Query('release') release?: string) {
+    return this.app.wakeReader(credentials(req), slug, release)
+  }
+  @Post('admin/dashboards/:id/wake') wakeAdmin(@Req() req: Request, @Param('id') id: string) {
+    return this.app.wakeStudio(credentials(req), id)
+  }
+  @Patch('admin/dashboards/:id/sleep') sleepSettings(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    return this.app.setSleepSettings(credentials(req), id, payload(z.object({ autoSleep: z.boolean().optional(), dormant: z.boolean().optional() }), body))
+  }
   @Get('dashboards/:id/history') async history(@Req() req: Request, @Param('id') id: string) {
     return (await this.app.reader(credentials(req), id, undefined, true)).history
   }

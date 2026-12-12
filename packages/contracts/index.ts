@@ -218,4 +218,5 @@ export type Report = {
   data: SnapshotData; baseline: SnapshotData | null; baselineCondition?: Condition | null; baselineReason: string | null; history: ReleaseSummary[];
   collection?: CollectionReport[];
   currentRelease: string; activityStatus: 'active' | 'closed'; closedAt: string | null;
+  dormant?: boolean; dormantReason?: string | null;
 }

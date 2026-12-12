@@ -4,6 +4,7 @@ import { createBrowserRouter, RouterProvider, Link, Navigate, Outlet, Route, Rou
 import '@fontsource-variable/plus-jakarta-sans'
 import { api, type Account } from './api'
 import { AuthContext, Loading, Shell, useAuth } from './common'
+import { GlobalLoadingBar } from './loading'
 import { Catalog, Guide, Login, PrintReport, Reader, ShareExchange, Templates } from './portal'
 import { Members, Profile } from './profile'
 import './styles.css'
@@ -24,7 +25,7 @@ function App() {
   useEffect(() => { api<Account | null>('/auth/me').then(setUser, () => setUser(null)) }, [])
   useEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   if (location.pathname.startsWith('/render/')) return <Routes><Route path="/render/:ticket" element={<PrintReport />} /></Routes>
-  return <AuthContext.Provider value={{ user, setUser }}><a className="skip-link" href="#isi-utama">Ke isi utama</a><Shell><Suspense fallback={<Loading />}><Routes>
+  return <AuthContext.Provider value={{ user, setUser }}><GlobalLoadingBar /><a className="skip-link" href="#isi-utama">Ke isi utama</a><Shell><Suspense fallback={<Loading />}><Routes>
     <Route path="/masuk" element={<Login />} />
     <Route path="/bagikan" element={<ShareExchange />} />
     <Route path="/d/:slug" element={<Reader />} />
