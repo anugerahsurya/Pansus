@@ -224,7 +224,17 @@ export function SourceWorkbench({ detail, sources, mappings, locked, save }: {
     {detail.draft.datasets.some(dataset => dataset.join) && <div className="saved-joins form-stack">
       <h3>Hubungan tersimpan</h3>
       <div className="source-table-grid">{detail.draft.datasets.flatMap(dataset => dataset.join ? [<div className="saved-join form-stack" key={dataset.id}>
-        <p><Link2 size={16} aria-hidden="true" /><span>{detail.draft.datasets.find(item => item.id === dataset.join?.left.dataset)?.label} · {keyName(dataset.join.left)} → {detail.draft.datasets.find(item => item.id === dataset.join?.right.dataset)?.label} · {keyName(dataset.join.right)}</span></p>
+        <div className="source-heading">
+          <p><Link2 size={16} aria-hidden="true" /><span>{detail.draft.datasets.find(item => item.id === dataset.join?.left.dataset)?.label} · {keyName(dataset.join.left)} → {detail.draft.datasets.find(item => item.id === dataset.join?.right.dataset)?.label} · {keyName(dataset.join.right)}</span></p>
+          {editable && <button type="button" className="button subtle danger-text" disabled={locked || joining} onClick={() => {
+            const usedWidget = detail.draft.widgets.find(w => w.dataset === dataset.id)
+            if (usedWidget) { setError(`Lepaskan komponen "${usedWidget.title}" yang memakai "${dataset.label}" terlebih dahulu.`); return }
+            const usedJoin = detail.draft.datasets.find(d => d.id !== dataset.id && (d.join?.left.dataset === dataset.id || d.join?.right.dataset === dataset.id))
+            if (usedJoin) { setError(`Hapus penggabungan "${usedJoin.label}" yang memakai "${dataset.label}" terlebih dahulu.`); return }
+            setError('')
+            void save({ ...detail.draft, datasets: detail.draft.datasets.filter(item => item.id !== dataset.id) }).catch(failure => setError((failure as Error).message))
+          }}>Hapus</button>}
+        </div>
         <SourceCard source={{ id: dataset.id, label: dataset.label, dataset }} detail={detail} editable={editable} locked={locked || joining}
           linking={linking && choices.some(item => item.id === dataset.id)} selectedKey={keys.find(key => key.dataset === dataset.id)?.field}
           pick={field => pick({ dataset: dataset.id, field })} connect={connect}

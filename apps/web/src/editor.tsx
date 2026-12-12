@@ -359,7 +359,20 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
         })
       }} /></label>}
       <div className="editor-fields-heading"><h3>Kolom {dataset.label} <small>{dataset.fields.length}/50</small></h3>
-        <button type="button" className="button" disabled={dataset.fields.length >= 50} onClick={addField}><Plus size={16} /> {dataset.join ? 'Tambah kolom rumus' : 'Tambah kolom'}</button>
+        <div className="actions">
+          {detail.template === 'custom' && draft.datasets.length > 1 && <button type="button" className="button subtle danger-text" onClick={() => {
+            const usedWidget = draft.widgets.find(w => w.dataset === dataset.id)
+            if (usedWidget) { setError(`Lepaskan komponen "${usedWidget.title}" yang memakai sumber ini terlebih dahulu.`); return }
+            const usedJoin = draft.datasets.find(d => d.id !== dataset.id && (d.join?.left.dataset === dataset.id || d.join?.right.dataset === dataset.id))
+            if (usedJoin) { setError(`Hapus penggabungan "${usedJoin.label}" yang memakai sumber ini terlebih dahulu.`); return }
+            const remaining = draft.datasets.filter(item => item.id !== dataset.id)
+            setNewField(undefined)
+            setError('')
+            change({ ...draft, datasets: remaining })
+            setQuery({ tab: 'editor', section: 'fields', source: remaining[0].id }, { replace: true })
+          }}><Trash2 size={15} aria-hidden="true" /> Hapus {dataset.join ? 'penggabungan' : 'sumber'}</button>}
+          <button type="button" className="button" disabled={dataset.fields.length >= 50} onClick={addField}><Plus size={16} /> {dataset.join ? 'Tambah kolom rumus' : 'Tambah kolom'}</button>
+        </div>
       </div>
       {detail.template === 'pes' && dataset.id === 'sls' && <label className="check"><input type="checkbox" checked={dataset.publicDetail ?? false} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, publicDetail: event.target.checked } : item) })} /> Izinkan pembaca membuka rincian kecamatan, desa, dan SLS</label>}
       {dataset.fields.map(field => <FieldEditor key={`${dataset.id}:${field.id}`} field={field} allFields={dataset.fields} dashboard={detail.id} dataset={dataset.id} focus={newField === field.id} removable={dataset.fields.length > 1} configurable={detail.template === 'custom'} fixed={field.derived || detail.template !== 'custom' && !field.id.startsWith('field_')} onChange={next => updateFields(dataset.fields.map(value => value.id === field.id ? next : value))} onRemove={() => {
