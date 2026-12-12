@@ -608,8 +608,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
   }, [filteredBaseRows, data.detail, term, sort, print, children, fetched, expanded, band, group, grouped, villages])
   const visibleCount = villages ? [...villages.children.values()].reduce((total, rows) => total + rows.length, 0) : rows.filter(row => !row.parent).length
   const [pageChoice, setPageChoice] = useState<{ rows: typeof rows; index: number }>()
-  const pageSize = print ? 40 : 100
-  const paginated = !print && people && rows.length > pageSize
+  const pageSize = print ? 40 : 30
+  const paginated = !print && rows.length > pageSize
   const pageIndex = page ?? (pageChoice?.rows === rows ? pageChoice.index : 0)
   const displayRows = useMemo(() => page != null || paginated
     ? rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : rows, [rows, page, paginated, pageIndex, pageSize])
@@ -706,9 +706,9 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     </table></div>
     {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && hasActiveFilters &&
       <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all'); setColFilters({}) }}>Tampilkan semua</button>}</p>}
-    {paginated && <div className="result-pagination" aria-label="Halaman petugas">
+    {paginated && <div className="result-pagination" aria-label={`Halaman ${entity}`}>
       <button className="button subtle" type="button" disabled={pageIndex === 0} onClick={() => setPageChoice({ rows, index: pageIndex - 1 })}>Sebelumnya</button>
-      <span role="status">{fmt.format(pageIndex * pageSize + 1)}–{fmt.format(Math.min(rows.length, (pageIndex + 1) * pageSize))} dari {fmt.format(rows.length)}</span>
+      <span role="status">{fmt.format(pageIndex * pageSize + 1)}–{fmt.format(Math.min(rows.length, (pageIndex + 1) * pageSize))} dari {fmt.format(rows.length)} · Hal. {pageIndex + 1}/{Math.ceil(rows.length / pageSize)}</span>
       <button className="button subtle" type="button" disabled={(pageIndex + 1) * pageSize >= rows.length} onClick={() => setPageChoice({ rows, index: pageIndex + 1 })}>Berikutnya</button>
     </div>}
   </article>
