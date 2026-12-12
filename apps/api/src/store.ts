@@ -88,7 +88,13 @@ class MongoStore implements Store {
 export async function openStore({ serverless = false } = {}): Promise<Store> {
   const uri = process.env.MONGO_URI || process.env.MONGODB_URI
   if (uri) {
-    const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, ignoreUndefined: true })
+    const client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+      socketTimeoutMS: 25000,
+      maxPoolSize: serverless ? 5 : 10,
+      ignoreUndefined: true,
+    })
     try {
       await client.connect()
       const database = client.db(process.env.MONGO_DB || 'bps_monitoring')
