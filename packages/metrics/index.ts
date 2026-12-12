@@ -146,10 +146,13 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
   const fieldsById = new Map(activeFields(dataset).map(field => [field.id, field]))
   const matchFields = activeFields(dataset).filter(field => field.match && !field.formula && !field.derived)
   const statusFields = activeFields(dataset).filter(field => field.statusRules?.length && !field.formula && !field.derived)
+  const statusFieldIds = new Set(statusFields.map(field => field.id))
+  const preStatusMatches = matchFields.filter(field => !statusFieldIds.has(field.match!.field))
+  const postStatusMatches = matchFields.filter(field => statusFieldIds.has(field.match!.field))
   return { ...data, rows: data.rows.map(row => {
     const values = { ...row.values }
     if (!dataset.groupBy?.enabled) {
-      for (const field of matchFields) {
+      for (const field of preStatusMatches) {
         const target = fieldsById.get(field.match!.field)
         values[field.id] = target && matchesFilter(values[target.id], target, field.match!) ? 1 : 0
       }
@@ -163,6 +166,13 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
           if (target && matchesFilter(values[target.id], target, rule)) { label = rule.label; break }
         }
         values[field.id] = label
+      }
+      if (postStatusMatches.length) {
+        for (const field of postStatusMatches) {
+          const target = fieldsById.get(field.match!.field)
+          values[field.id] = target && matchesFilter(values[target.id], target, field.match!) ? 1 : 0
+        }
+        for (const [id, formula] of formulas) values[id] = evaluate(formula, values).value
       }
     }
     return { ...row, values }

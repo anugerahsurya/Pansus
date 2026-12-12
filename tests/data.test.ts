@@ -4,7 +4,7 @@ import * as xlsx from 'xlsx'
 import { definitionSchema, templateIds, type Dataset, type DatasetData, type UploadMapping } from '../packages/contracts/index'
 import { formatDateTime } from '../packages/contracts/datetime'
 import { evaluate, compileFormulas, evaluateCardFormula, interpolateTemplate, parseFormula } from '../packages/metrics/formula'
-import { aggregate, delta, evaluateCardFilter, indicator, previousDay, sortRows, targetRatio, weightedTarget } from '../packages/metrics/index'
+import { aggregate, applyFormulas, delta, evaluateCardFilter, indicator, previousDay, sortRows, targetRatio, weightedTarget } from '../packages/metrics/index'
 import { ImportError, inspectInitialFile, normalizeUpload, previewSource, profileAnalysisFile, readDataset } from '../packages/adapters/index'
 import { exampleFiles } from '../fixtures/synthetic/index'
 import { templateDefinition } from '../templates/index'
@@ -334,4 +334,44 @@ test('agregasi baris berdasarkan nilai unik kolom (kategori list/mode & numerik 
   assert.equal(completedPct.value, 0.5)
   const byStatus = evaluateCardFilter(data.petugas, dataset, { field: 'status', op: 'eq', value: 'Selesai' }, false)
   assert.equal(byStatus.value, 1)
+})
+
+test('applyFormulas mengevaluasi match yang menargetkan kolom statusRules', () => {
+  const dataset: Dataset = {
+    id: 'uji_status',
+    label: 'Uji Status',
+    grain: 'sub_sls',
+    fields: [
+      { id: 'pct', label: 'Approved (%)', unit: 'percent', aliases: [], nullable: false, public: true },
+      {
+        id: 'status',
+        label: 'Status',
+        unit: 'category',
+        aliases: [],
+        nullable: false,
+        public: true,
+        statusDefault: 'Belum Selesai',
+        statusRules: [{ field: 'pct', op: 'gte', value: 100, label: 'Approved' }],
+      },
+      {
+        id: 'is_approved',
+        label: 'Approved 100%',
+        unit: 'count',
+        aliases: [],
+        nullable: false,
+        public: true,
+        match: { field: 'status', op: 'eq', value: 'Approved' },
+      },
+    ],
+  }
+  const result = applyFormulas(dataset, {
+    rows: [
+      { code: '1303080005000102', name: 'SLS 1', values: { pct: 1 } },
+      { code: '1303080005000103', name: 'SLS 2', values: { pct: 0.5 } },
+    ],
+  })
+  assert.equal(result.rows[0].values.status, 'Approved')
+  assert.equal(result.rows[0].values.is_approved, 1)
+  assert.equal(result.rows[1].values.status, 'Belum Selesai')
+  assert.equal(result.rows[1].values.is_approved, 0)
 })
