@@ -1,6 +1,7 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef } from '@tanstack/react-table'
-import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, ExternalLink, FileText, Maximize2, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, Download, ExternalLink, FileText, Maximize2, Search, X } from 'lucide-react'
+import * as XLSX from 'xlsx'
 import type { CollectionReport, DataRow, Dataset, Field, Report, Value, Widget } from '../contracts/index'
 import { formatDateTime } from '../contracts/datetime'
 import { groupedBarLimit, singleBarLimit } from '../contracts/visualization'
@@ -619,11 +620,44 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     const next = sort?.field !== field ? { field, reverse: false } : sort.reverse ? undefined : { field, reverse: true }
     onSort?.(next)
   }
+  function downloadFilteredExcel() {
+    const selectedFields = (widget.fields ?? []).map(id => dataset.fields.find(item => item.id === id)).filter((f): f is Field => Boolean(f))
+    const hasDistinctCode = rows.some(row => row.code && row.code !== row.name)
+    const exportRows = rows.map(row => {
+      const record: Record<string, string | number | null> = {}
+      if (hasDistinctCode) record[rowHeader] = row.code
+      record[people ? 'Nama Petugas' : subSls ? 'Nama SLS / Wilayah' : rowHeader] = row.name
+      if (slsSubtitleField) {
+        const sub = row.values[slsSubtitleField.id]
+        if (typeof sub === 'string' && sub.trim() && !selectedFields.some(f => f.id === slsSubtitleField.id)) {
+          record[slsSubtitleField.label] = sub.trim()
+        }
+      }
+      for (const field of selectedFields) {
+        const raw = row.values[field.id]
+        if (raw == null) { record[field.label] = ''; continue }
+        if (field.unit === 'percent' && typeof raw === 'number') {
+          record[field.label] = Number((raw * 100).toFixed(2))
+        } else if (field.unit === 'datetime' && typeof raw === 'string') {
+          record[field.label] = formatDateTime(raw)
+        } else {
+          record[field.label] = raw
+        }
+      }
+      return record
+    })
+    const sheet = XLSX.utils.json_to_sheet(exportRows)
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, sheet, widget.title.replace(/[\\/?*[\]:]/g, '').slice(0, 31) || 'Data')
+    const slug = widget.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'tabel'
+    XLSX.writeFile(book, `${slug}-${report.condition.date}${hasActiveFilters ? '-filtered' : ''}.xlsx`)
+  }
   return <article className="panel area-panel" data-widget-id={widget.id}>
     <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{!print && hasActiveFilters ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}{activeColFilters.length > 0 && ' · difilter'}</p></div>
       {!print && <div className="area-actions">
         {villageGrouping && <label className="check village-grouping"><input type="checkbox" checked={groupingEnabled} onChange={event => villageGrouping.onChange(event.target.checked)} /> Kelompokkan per desa/kelurahan</label>}
         <label className="search compact-search"><Search size={16} /><input aria-label={`Cari ${searchLabel} pada ${dataset.label}`} value={query} onChange={event => setQuery(event.target.value)} placeholder={subSls ? 'Cari desa atau Sub-SLS…' : `Cari ${entity}…`} /></label>
+        <button type="button" className="button subtle table-export-button" disabled={!rows.length} onClick={downloadFilteredExcel} title={hasActiveFilters ? `Unduh ${rows.length} baris hasil filter ke Excel` : `Unduh ${rows.length} baris ke Excel`}><Download size={15} aria-hidden="true" /> Unduh Excel</button>
       </div>}
     </div>
     {!print && categoryFilters.length > 0 && <div className="table-category-filters" role="group" aria-label={`Filter kolom kategorik pada ${dataset.label}`}>
