@@ -13,6 +13,7 @@ import { SUMBAR_DISTRICTS, SUMBAR_MAP_VIEWBOX } from './sumbar-map'
 const stateColors = ['var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))', 'var(--report-series-2, var(--bps-green))', 'var(--report-accent, var(--brand))', 'var(--report-deep, var(--brand-dark))']
 const barColors = ['var(--report-accent, var(--brand))', 'var(--report-series-2, var(--bps-green))', 'var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))']
 const deltaFmt = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 })
+const pct1 = new Intl.NumberFormat('id-ID', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
 function useCountUp(target: number | null | undefined, enabled: boolean, durationMs = 450) {
   const [display, setDisplay] = useState<number | null>(target ?? null)
@@ -871,7 +872,14 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       const siblingDraftField = isDiolahCol ? siblingFields.find(f => /\bdraft?\b/i.test(f.label)) : undefined
       const def: ColumnDef<DataRow> = {
         id,
-        header: parsed ? parsed.label : rawLabel,
+        header: () => {
+          const labelText = parsed ? parsed.label : rawLabel
+          if (isDiolahCol && rlSchedule) {
+            const tip = 'Jumlah = dokumen selain Open & Draft · % = proporsi terhadap Total · ▲▼ = perubahan dibanding periode sebelumnya'
+            return <span className="th-with-info">{labelText}<span className="th-info-icon" title={tip} aria-label={tip}>i</span></span>
+          }
+          return labelText
+        },
         accessorFn: (row: DataRow) => row.values[id],
         cell: (context: { getValue: () => unknown; row: { original: DataRow } }) => {
           const val = context.getValue() as Value
@@ -899,8 +907,9 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
               </div>
             }
           }
+          const isZero = typeof val === 'number' && val === 0
           const formatted = shown(val, field?.unit)
-          let trackInfo: { met: boolean; label: string; tip: string } | null = null
+          let diolahInfo: { ratio: number; met: boolean; tip: string } | null = null
           if (rlSchedule && typeof val === 'number' && Number.isFinite(val)) {
             let ratio: number | null = null
             if (field?.unit === 'percent') {
@@ -917,12 +926,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             }
             if (ratio != null) {
               const met = ratio >= rlSchedule.cumulativeTarget
-              const tip = `${met ? 'On track' : 'Di bawah target'} · Progres ${pct.format(ratio)} vs target kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct.format(rlSchedule.cumulativeTarget)})`
-              trackInfo = {
-                met,
-                label: field?.unit === 'percent' ? '' : pct.format(ratio),
-                tip,
-              }
+              const tip = `${pct1.format(ratio)} dari Total · ${met ? 'Mencapai target' : 'Di bawah target'} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
+              diolahInfo = { ratio, met, tip }
             }
           }
           const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
@@ -932,11 +937,11 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             if (typeof prev === 'number' && Number.isFinite(prev)) {
               const diff = val - prev
               if (Math.abs(diff) > 1e-6) {
-                const sign = diff > 0 ? '+' : ''
-                let deltaText = ''
-                if (field.unit === 'percent') deltaText = `${sign}${deltaFmt.format(diff * 100)} pp`
-                else if (prev !== 0) deltaText = `${sign}${deltaFmt.format((diff / Math.abs(prev)) * 100)}%`
-                else deltaText = `${sign}${fmt.format(diff)}`
+                const sign = diff > 0 ? '+' : '−'
+                const absVal = Math.abs(diff)
+                const deltaText = field.unit === 'percent'
+                  ? `${sign}${deltaFmt.format(absVal * 100)} pp`
+                  : `${sign}${fmt.format(absVal)}`
                 const shortDate = (iso: string) => {
                   const [y, m, d] = iso.split('-').map(Number)
                   if (!y || !m || !d) return iso
@@ -948,28 +953,36 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                     : shortDate(report.baselineCondition.date)
                   : ''
                 const prevLabel = report.baselineCondition
-                  ? `Perubahan terhadap nilai sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
-                  : `Perubahan terhadap nilai periode sebelumnya: ${shown(prev, field.unit)}`
+                  ? `Perubahan dibanding ${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB: ${shown(prev, field.unit)}`
+                  : `Perubahan dibanding periode sebelumnya: ${shown(prev, field.unit)}`
                 deltaNode = <>
-                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{diff > 0 ? '▲' : '▼'} {deltaText}</small>
-                  {!trackInfo && <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>}
+                  <span className={`delta-chip ${diff > 0 ? 'is-up' : 'is-down'}`} title={prevLabel}>
+                    <span aria-hidden="true">{diff > 0 ? '▲' : '▼'}</span> {deltaText}
+                  </span>
+                  {!diolahInfo && <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>}
                 </>
               }
             }
           }
-          if (trackInfo) {
-            return <div className={`cell-metric track-cell ${trackInfo.met ? 'is-met' : 'is-behind'}`} title={trackInfo.tip}>
-              <span className="cell-metric-top">
-                <strong>{formatted}</strong>
-                {trackInfo.label && <span className="track-pct">({trackInfo.label})</span>}
-              </span>
-              {deltaNode ?? <small className="cell-delta-empty" title="Belum ada data pembanding H-1">Δ -</small>}
+          if (diolahInfo) {
+            return <div className="diolah-cell" title={diolahInfo.tip}>
+              <div className="diolah-main">
+                <strong className={isZero ? 'diolah-count val-zero' : 'diolah-count'}>{formatted}</strong>
+                {field?.unit !== 'percent' && (
+                  <span className={`pct-badge ${diolahInfo.met ? 'is-met' : 'is-attention'}`}>
+                    {pct1.format(diolahInfo.ratio)}
+                  </span>
+                )}
+              </div>
+              <div className="diolah-delta">
+                {deltaNode ?? <span className="delta-chip is-flat" title="Tidak ada perubahan / belum ada pembanding">–</span>}
+              </div>
             </div>
           }
           if (deltaNode) {
-            return <div className="cell-metric"><span>{formatted}</span>{deltaNode}</div>
+            return <div className="cell-metric"><span className={isZero ? 'val-zero' : undefined}>{formatted}</span>{deltaNode}</div>
           }
-          return formatted
+          return isZero ? <span className="val-zero">{formatted}</span> : formatted
         },
       }
       return { def, rawLabel, group: parsed?.group }
@@ -1115,14 +1128,23 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         {bandKeys.map(key => <option value={key} key={key}>{progressBands[key]} ({grouped.counts[key]})</option>)}
       </select></label>
     </>}
+    {rlSchedule && <div className="table-legend-bar" role="note">
+      <span><strong>Angka</strong> = jumlah dokumen</span>
+      <span aria-hidden="true">·</span>
+      <span><span className="pct-badge is-met">12,5%</span> = proporsi terhadap Total (target hari ke-{rlSchedule.elapsedDays}: <strong>{pct1.format(rlSchedule.cumulativeTarget)}</strong>)</span>
+      <span aria-hidden="true">·</span>
+      <span><span className="delta-chip is-up">▲</span><span className="delta-chip is-down">▼</span> = perubahan dibanding {report.baselineCondition ? `${conditionDate(report.baselineCondition.date)} ${report.baselineCondition.time} WIB` : 'kemarin'}</span>
+    </div>}
     {error && <p className="empty-inline" role="alert">{error}</p>}
-    <div className={people && !print ? 'table-scroll person-table-scroll' : 'table-scroll'} tabIndex={print ? undefined : 0} aria-label={`Tabel ${dataset.label}`} role={print ? undefined : 'region'}><table>
+    <div className={people && !print ? 'table-scroll person-table-scroll' : 'table-scroll'} tabIndex={print ? undefined : 0} aria-label={`Tabel ${dataset.label}`} role={print ? undefined : 'region'}><table className={rlSchedule ? 'monitoring-table' : undefined}>
       <thead>{(() => {
         const headerGroups = table.getHeaderGroups()
+        let groupIdx = 0
         return headerGroups.map((headerGroup, rowIndex) => <tr key={headerGroup.id}>{headerGroup.headers.map(header => {
           if (headerGroups.length > 1 && rowIndex > 0 && header.column.depth === 0) return null
           if (header.subHeaders.length > 0 && !header.isPlaceholder) {
-            return <th key={header.id} scope="colgroup" colSpan={header.colSpan} className="table-group-header">{flexRender(header.column.columnDef.header, header.getContext())}</th>
+            const gClass = `table-group-header table-group-tint-${(groupIdx++) % 3}`
+            return <th key={header.id} scope="colgroup" colSpan={header.colSpan} className={gClass}>{flexRender(header.column.columnDef.header, header.getContext())}</th>
           }
           const spanRows = headerGroups.length > 1 && rowIndex === 0 && header.isPlaceholder ? headerGroups.length : undefined
           return <th key={header.id} scope="col" rowSpan={spanRows} aria-sort={sort?.field === header.column.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
@@ -1201,27 +1223,30 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           }
           if (ratio != null) {
             const met = ratio >= rlSchedule.cumulativeTarget
-            const tip = `${met ? 'On track' : 'Di bawah target'} · Progres ${pct.format(ratio)} vs target kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct.format(rlSchedule.cumulativeTarget)})`
+            const tip = `${pct1.format(ratio)} dari Total · ${met ? 'Mencapai target' : 'Di bawah target'} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
             const baseData = report.baseline?.[dataset.id]
             const baseAgg = baseData ? aggregate(baseData, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset) : null
             const baseVal = typeof baseAgg?.value === 'number' && Number.isFinite(baseAgg.value) ? baseAgg.value : null
             const diff = baseVal != null ? result.value - baseVal : null
             const deltaText = diff != null && Math.abs(diff) > 1e-6
-              ? (unit === 'percent' ? `${diff > 0 ? '+' : ''}${deltaFmt.format(diff * 100)} pp` : `${diff > 0 ? '+' : ''}${fmt.format(diff)}`)
+              ? (unit === 'percent' ? `${diff > 0 ? '+' : '−'}${deltaFmt.format(Math.abs(diff) * 100)} pp` : `${diff > 0 ? '+' : '−'}${fmt.format(Math.abs(diff))}`)
               : null
-            footerBadge = <div className={`cell-metric track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
-              <span className="cell-metric-top">
-                <strong>{formattedFooter}</strong>
-                {unit !== 'percent' && <span className="track-pct">({pct.format(ratio)})</span>}
-              </span>
-              {deltaText
-                ? <small className={diff! > 0 ? 'cell-delta up' : 'cell-delta down'}>{diff! > 0 ? '▲' : '▼'} {deltaText}</small>
-                : <small className="cell-delta-empty" title="Belum ada data pembanding H-1">Δ -</small>}
+            footerBadge = <div className="diolah-cell" title={tip}>
+              <div className="diolah-main">
+                <strong className="diolah-count">{formattedFooter}</strong>
+                {unit !== 'percent' && <span className={`pct-badge ${met ? 'is-met' : 'is-attention'}`}>{pct1.format(ratio)}</span>}
+              </div>
+              <div className="diolah-delta">
+                {deltaText
+                  ? <span className={`delta-chip ${diff! > 0 ? 'is-up' : 'is-down'}`}><span aria-hidden="true">{diff! > 0 ? '▲' : '▼'}</span> {deltaText}</span>
+                  : <span className="delta-chip is-flat" title="Tidak ada perubahan / belum ada pembanding">–</span>}
+              </div>
             </div>
           }
         }
+        const isZeroFooter = typeof result.value === 'number' && result.value === 0
         return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
-          {footerBadge ?? formattedFooter}
+          {footerBadge ?? (isZeroFooter ? <span className="val-zero">{formattedFooter}</span> : formattedFooter)}
           {print && result.reason && <small>{result.reason}</small>}
         </td>
       })}</tr></tfoot>}

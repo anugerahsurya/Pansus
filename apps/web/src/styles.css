@@ -1078,15 +1078,40 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .rl-target-label { font-weight: 700; }
 .rl-target-legend { margin: 5px 0 0; font-size: .72rem; color: var(--muted); }
 .rl-summary-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: .74rem; color: var(--muted); font-weight: 600; }
-.cell-metric-top { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 4px; white-space: nowrap; }
-.track-pct { font-size: .74rem; font-weight: 700; opacity: .9; }
-.cell-delta-empty { font-size: .68rem; font-weight: 600; color: var(--muted); opacity: .75; }
-.track-cell.is-met { color: #15803d; }
-.track-cell.is-behind { color: #b91c1c; }
-td:has(.track-cell.is-met) { background: #f0fdf4; color: #14532d; }
-td:has(.track-cell.is-behind) { background: #fef2f2; color: #7f1d1d; }
-tfoot td:has(.track-cell.is-met) { background: #dcfce7; color: #14532d; }
-tfoot td:has(.track-cell.is-behind) { background: #fee2e2; color: #7f1d1d; }
+.table-legend-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--subtle, #f8fafc); font-size: .76rem; color: #475569; }
+.th-with-info { display: inline-flex; align-items: center; gap: 4px; }
+.th-info-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 999px; background: #e2e8f0; color: #334155; font-size: .65rem; font-weight: 800; font-style: italic; cursor: help; flex-shrink: 0; }
+.diolah-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; line-height: 1.2; }
+.diolah-main { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.diolah-count { font-weight: 700; color: var(--ink, #0f172a); font-variant-numeric: tabular-nums; }
+.pct-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; line-height: 1.35; }
+.pct-badge.is-met { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
+.pct-badge.is-attention { background: #f0f9ff; color: #0369a1; border-color: #bae6fd; }
+.diolah-delta { display: inline-flex; align-items: center; justify-content: flex-end; }
+.delta-chip { display: inline-flex; align-items: center; gap: 2px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.delta-chip.is-up { color: #15803d; }
+.delta-chip.is-down { color: #b91c1c; }
+.delta-chip.is-flat { color: #64748b; font-weight: 600; }
+.val-zero { color: #94a3b8; font-weight: 400; }
+.monitoring-table { border-collapse: separate; border-spacing: 0; }
+.monitoring-table td, .monitoring-table th { font-variant-numeric: tabular-nums; }
+.monitoring-table thead th { position: sticky; top: 0; z-index: 2; }
+.monitoring-table thead tr:first-child th:first-child,
+.monitoring-table tbody th[scope="row"],
+.monitoring-table tfoot th[scope="row"] { position: sticky; left: 0; z-index: 3; }
+.monitoring-table tbody th[scope="row"] { background: var(--surface, #fff); border-right: 1px solid var(--line); }
+.monitoring-table tbody tr:nth-child(even) td { background: rgba(15, 23, 42, .018); }
+.monitoring-table tbody tr:nth-child(even) th[scope="row"] { background: #f8fafc; }
+.monitoring-table tbody tr:hover td,
+.monitoring-table tbody tr:hover th[scope="row"] { background: rgba(14, 116, 144, .055); }
+.monitoring-table .region-name small { color: #64748b; font-size: .72rem; font-weight: 500; }
+.monitoring-table .table-group-header { border-left: 2px solid var(--line); text-align: center; font-weight: 800; }
+.monitoring-table .table-group-tint-0 { background: #fef3c7; color: #78350f; }
+.monitoring-table .table-group-tint-1 { background: #e0f2fe; color: #0c4a6e; }
+.monitoring-table .table-group-tint-2 { background: #dcfce7; color: #14532d; }
+.monitoring-table tfoot tr th,
+.monitoring-table tfoot tr td { background: #ecfdf5; border-top: 2px solid #86efac; font-weight: 700; color: #0f172a; }
+.monitoring-table tfoot th[scope="row"] { background: #ecfdf5; border-right: 1px solid #bbf7d0; }
 @media (max-width: 720px) { .map-stage { grid-template-columns: 1fr; } }
 @media screen and (max-width: 767px) {
   html { font-size: 14px; }
