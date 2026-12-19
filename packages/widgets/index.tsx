@@ -256,7 +256,7 @@ function selectRlDatasets(datasets: Dataset[], dataMap: Record<string, DatasetDa
     const picked = withData.filter(ds => preferredIds.includes(ds.id))
     if (picked.length) return picked
   }
-  const nonJoinDistrict = withData.filter(ds => !ds.join && ds.grain === 'district')
+  const nonJoinDistrict = withData.filter(ds => !ds.join && ds.grain === 'district' && !/gabungan/i.test(ds.label))
   const statusNamed = nonJoinDistrict.filter(ds => /^status\s+/i.test(ds.label))
   if (statusNamed.length) return statusNamed
   if (nonJoinDistrict.length) return nonJoinDistrict
@@ -334,35 +334,14 @@ function RlSummaryExport({ report }: { report: Report }) {
   const groupColors = ['rl-grp-peach', 'rl-grp-blue', 'rl-grp-green', 'rl-grp-purple']
   const prevDateStr = previousDay(report.condition.date)
 
-  return <div className="export-summary rl-export-summary">
+  return <div className={`export-summary rl-export-summary theme-${definition.theme}`}>
     <h2 className="sr-only">Ringkasan progres</h2>
-    <header className="rl-summary-hero">
-      <div className="rl-summary-hero-copy">
-        <span className="rl-summary-eyebrow">{definition.satker.toUpperCase()}</span>
-        <h1>{definition.title}</h1>
-        {definition.description && <p className="rl-summary-sub">{definition.description}</p>}
-        <p className="rl-summary-meta">
-          {conditionDate(report.condition.date)} · {report.condition.time} WIB
-        </p>
-        {report.baseline && report.baselineCondition ? (
-          <p className="rl-summary-baseline">
-            Pembanding H-1: {conditionDate(report.baselineCondition.date)} · {report.baselineCondition.time} WIB
-          </p>
-        ) : (
-          <p className="rl-summary-baseline">
-            Pembanding H-1 untuk {conditionDate(prevDateStr)} belum tersedia.
-          </p>
-        )}
-      </div>
-      <svg className="rl-summary-art" viewBox="0 0 320 120" aria-hidden="true">
-        <circle cx="235" cy="44" r="36" fill="#f5d9a8" opacity="0.55" />
-        <path d="M0 120 Q65 54 135 90 T320 58 L320 120 Z" fill="#e6c79c" opacity="0.55" />
-        <path d="M20 120 Q115 70 215 98 T320 82 L320 120 Z" fill="#d9b17c" opacity="0.45" />
-        <path d="M188 88 L204 46 L224 68 L242 36 L260 68 L280 46 L296 88 Z" fill="#8f4e22" />
-        <rect x="200" y="88" width="84" height="28" rx="2" fill="#b7723e" />
-        <rect x="232" y="95" width="20" height="21" fill="#6b3b18" />
-      </svg>
-    </header>
+    <Hero report={report} />
+    <p className="rl-summary-baseline">
+      {report.baseline && report.baselineCondition
+        ? `Pembanding H-1: ${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB`
+        : `Pembanding H-1 untuk ${conditionDate(prevDateStr)} belum tersedia.`}
+    </p>
 
     <div className="rl-table-wrap">
       <table className="rl-summary-table">
