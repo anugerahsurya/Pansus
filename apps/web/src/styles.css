@@ -1110,8 +1110,8 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .monitoring-table .table-group-tint-1 { background: #e0f2fe; color: #0c4a6e; }
 .monitoring-table .table-group-tint-2 { background: #dcfce7; color: #14532d; }
 .monitoring-table tfoot tr th,
-.monitoring-table tfoot tr td { background: #ecfdf5; border-top: 2px solid #86efac; font-weight: 700; color: #0f172a; }
-.monitoring-table tfoot th[scope="row"] { background: #ecfdf5; border-right: 1px solid #bbf7d0; }
+.monitoring-table tfoot tr td { background: var(--report-soft, var(--wash)); border-top: 2px solid var(--report-accent, var(--brand)); font-weight: 700; color: var(--ink); }
+.monitoring-table tfoot th[scope="row"] { background: var(--report-soft, var(--wash)); border-right: 1px solid var(--line); }
 @media (max-width: 720px) { .map-stage { grid-template-columns: 1fr; } }
 @media screen and (max-width: 767px) {
   html { font-size: 14px; }
