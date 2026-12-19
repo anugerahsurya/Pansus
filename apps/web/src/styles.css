@@ -1067,8 +1067,9 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .rl-col-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rl-deadline-pill { display: inline-block; padding: 2px 7px; border-radius: 6px; background: var(--wash); color: var(--secondary-ink); font-size: .73rem; font-weight: 700; }
 .rl-pct-cell { text-align: center; font-weight: 700; }
-.rl-pct-cell.is-met { background: #dcfce7; color: #166534; }
-.rl-pct-cell.is-behind { background: #fee2e2; color: #991b1b; }
+.rl-pct-cell.is-above { background: #dcfce7; color: #166534; }
+.rl-pct-cell.is-equal { background: #fef9c3; color: #854d0e; }
+.rl-pct-cell.is-below { background: #fee2e2; color: #991b1b; }
 .rl-pct-cell small { display: block; font-size: .68rem; opacity: .85; font-weight: 600; }
 .rl-total-row td { background: var(--wash); font-weight: 800; border-top: 2px solid var(--line); border-bottom: 0; padding-top: 8px; padding-bottom: 8px; }
 .rl-target-section { margin-top: 10px; }
@@ -1084,9 +1085,10 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .diolah-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; line-height: 1.2; }
 .diolah-main { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
 .diolah-count { font-weight: 700; color: var(--ink, #0f172a); font-variant-numeric: tabular-nums; }
-.pct-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; line-height: 1.35; }
-.pct-badge.is-met { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
-.pct-badge.is-attention { background: #f0f9ff; color: #0369a1; border-color: #bae6fd; }
+.pct-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; border: 1px solid transparent; line-height: 1.35; }
+.pct-badge.is-above { background: #dcfce7; color: #166534; border-color: #86efac; }
+.pct-badge.is-equal { background: #fef9c3; color: #854d0e; border-color: #fde047; }
+.pct-badge.is-below { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
 .diolah-delta { display: inline-flex; align-items: center; justify-content: flex-end; }
 .delta-chip { display: inline-flex; align-items: center; gap: 2px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .delta-chip.is-up { color: #15803d; }

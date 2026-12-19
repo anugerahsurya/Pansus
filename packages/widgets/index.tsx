@@ -245,6 +245,11 @@ function computeScheduleTarget(conditionDateStr: string, startDate?: string, end
   return { start, end, totalDays, dailyRate, elapsedDays, cumulativeTarget }
 }
 
+function progressTargetStatus(ratio: number, target: number): 'above' | 'equal' | 'below' {
+  if (Math.abs(ratio - target) < 0.0005) return 'equal'
+  return ratio > target ? 'above' : 'below'
+}
+
 function shortDateLabel(iso: string): string {
   const dt = new Date(`${iso}T00:00:00Z`)
   return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(dt)
@@ -375,8 +380,8 @@ function RlSummaryExport({ report }: { report: Report }) {
               <td className="rl-col-center"><span className="rl-deadline-pill">{endShort}</span></td>
               {row.cells.map((cell, idx) => {
                 const hasData = cell.ratio != null
-                const met = hasData && cell.ratio! >= schedule.cumulativeTarget
-                const cls = !hasData ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`
+                const status = hasData ? progressTargetStatus(cell.ratio!, schedule.cumulativeTarget) : null
+                const cls = !status ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell is-${status}`
                 return <Fragment key={`${row.code}-${idx}`}>
                   <td className="rl-col-num rl-group-start">{fmt.format(cell.target)}</td>
                   <td className="rl-col-num">{fmt.format(cell.open)}</td>
@@ -399,8 +404,8 @@ function RlSummaryExport({ report }: { report: Report }) {
             <td className="rl-col-center">—</td>
             {sourceTotals.map((tot, idx) => {
               const hasData = tot.ratio != null
-              const met = hasData && tot.ratio! >= schedule.cumulativeTarget
-              const cls = !hasData ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`
+              const status = hasData ? progressTargetStatus(tot.ratio!, schedule.cumulativeTarget) : null
+              const cls = !status ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell is-${status}`
               return <Fragment key={`tot-${idx}`}>
                 <td className="rl-col-num rl-group-start">{fmt.format(tot.target)}</td>
                 <td className="rl-col-num">{fmt.format(tot.open)}</td>
@@ -430,7 +435,7 @@ function RlSummaryExport({ report }: { report: Report }) {
           </span>
         </div>
       </div>
-      <p className="rl-target-legend">Hijau: mencapai target kumulatif. Merah: di bawah target. Rekap provinsi memakai target tertimbang wilayah.</p>
+      <p className="rl-target-legend">Hijau: di atas target kumulatif. Kuning: sama dengan target. Merah: di bawah target. Rekap provinsi memakai target tertimbang wilayah.</p>
     </section>
 
     <footer className="rl-summary-footer">
@@ -909,7 +914,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           }
           const isZero = typeof val === 'number' && val === 0
           const formatted = shown(val, field?.unit)
-          let diolahInfo: { ratio: number; met: boolean; tip: string } | null = null
+          let diolahInfo: { ratio: number; status: 'above' | 'equal' | 'below'; tip: string } | null = null
           if (rlSchedule && typeof val === 'number' && Number.isFinite(val)) {
             let ratio: number | null = null
             if (field?.unit === 'percent') {
@@ -925,9 +930,10 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
               if (tot > 0) ratio = val / tot
             }
             if (ratio != null) {
-              const met = ratio >= rlSchedule.cumulativeTarget
-              const tip = `${pct1.format(ratio)} dari Total · ${met ? 'Mencapai target' : 'Di bawah target'} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
-              diolahInfo = { ratio, met, tip }
+              const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
+              const statusLabel = status === 'above' ? 'Di atas target' : status === 'equal' ? 'Sama dengan target' : 'Di bawah target'
+              const tip = `${pct1.format(ratio)} dari Total · ${statusLabel} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
+              diolahInfo = { ratio, status, tip }
             }
           }
           const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
@@ -969,7 +975,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
               <div className="diolah-main">
                 <strong className={isZero ? 'diolah-count val-zero' : 'diolah-count'}>{formatted}</strong>
                 {field?.unit !== 'percent' && (
-                  <span className={`pct-badge ${diolahInfo.met ? 'is-met' : 'is-attention'}`}>
+                  <span className={`pct-badge is-${diolahInfo.status}`}>
                     {pct1.format(diolahInfo.ratio)}
                   </span>
                 )}
@@ -1131,7 +1137,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     {rlSchedule && <div className="table-legend-bar" role="note">
       <span><strong>Angka</strong> = jumlah dokumen</span>
       <span aria-hidden="true">·</span>
-      <span><span className="pct-badge is-met">12,5%</span> = proporsi terhadap Total (target hari ke-{rlSchedule.elapsedDays}: <strong>{pct1.format(rlSchedule.cumulativeTarget)}</strong>)</span>
+      <span>Progres (min. <strong>{pct1.format(rlSchedule.cumulativeTarget)}</strong>): <span className="pct-badge is-above">&gt; min</span> <span className="pct-badge is-equal">= min</span> <span className="pct-badge is-below">&lt; min</span></span>
       <span aria-hidden="true">·</span>
       <span><span className="delta-chip is-up">▲</span><span className="delta-chip is-down">▼</span> = perubahan dibanding {report.baselineCondition ? `${conditionDate(report.baselineCondition.date)} ${report.baselineCondition.time} WIB` : 'kemarin'}</span>
     </div>}
@@ -1222,8 +1228,9 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             if (totSum > 0) ratio = result.value / totSum
           }
           if (ratio != null) {
-            const met = ratio >= rlSchedule.cumulativeTarget
-            const tip = `${pct1.format(ratio)} dari Total · ${met ? 'Mencapai target' : 'Di bawah target'} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
+            const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
+            const statusLabel = status === 'above' ? 'Di atas target' : status === 'equal' ? 'Sama dengan target' : 'Di bawah target'
+            const tip = `${pct1.format(ratio)} dari Total · ${statusLabel} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
             const baseData = report.baseline?.[dataset.id]
             const baseAgg = baseData ? aggregate(baseData, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset) : null
             const baseVal = typeof baseAgg?.value === 'number' && Number.isFinite(baseAgg.value) ? baseAgg.value : null
@@ -1234,7 +1241,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             footerBadge = <div className="diolah-cell" title={tip}>
               <div className="diolah-main">
                 <strong className="diolah-count">{formattedFooter}</strong>
-                {unit !== 'percent' && <span className={`pct-badge ${met ? 'is-met' : 'is-attention'}`}>{pct1.format(ratio)}</span>}
+                {unit !== 'percent' && <span className={`pct-badge is-${status}`}>{pct1.format(ratio)}</span>}
               </div>
               <div className="diolah-delta">
                 {deltaText
