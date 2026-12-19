@@ -202,26 +202,47 @@ function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefine
   const result = new Map<string, RlDistrictMetric>()
   if (!data?.rows?.length) return result
   const fields = dataset.fields.filter(f => f.public && f.enabled !== false)
-  const openF = findFieldByNames(fields, cfg?.openField, [/^open$/i, /\bopen\b/i])
-  const draftF = findFieldByNames(fields, cfg?.draftField, [/^draft$/i, /^draf$/i, /\bdraft?\b/i])
-  const rejectF = findFieldByNames(fields, undefined, [/^reject\s*admin$/i, /\breject\b/i])
+  const isNum = (f: Field) => f.unit === 'count' || f.unit === 'number'
+  const openFields = cfg?.openField
+    ? fields.filter(f => f.id === cfg.openField)
+    : fields.filter(f => isNum(f) && /\bopen\b/i.test(f.label))
+  const draftFields = cfg?.draftField
+    ? fields.filter(f => f.id === cfg.draftField)
+    : fields.filter(f => isNum(f) && /\bdraft?\b/i.test(f.label))
+  const rejectFields = fields.filter(f => isNum(f) && /\breject/i.test(f.label))
   const totalF = findFieldByNames(fields, cfg?.totalField, [/^target$/i, /^total$/i, /^assignment$/i, /\btotal\b/i, /\btarget\b/i, /\bassignment\b/i])
-  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk\b/i, /^done\b/i, /\bdiolah\b/i, /\bsubmit\b/i, /\bselesai\b/i, /selain\s*open/i])
+  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /selain\s*open/i, /\bdiolah\b/i])
+
+  const excludedIds = new Set<string>([
+    ...openFields.map(f => f.id),
+    ...draftFields.map(f => f.id),
+    ...rejectFields.map(f => f.id),
+    ...(totalF ? [totalF.id] : []),
+    ...(doneF ? [doneF.id] : []),
+  ])
+  // Semua kolom status lain (Submit, Approved by admin, Completed by admin, Edited by admin, dll.) masuk ke Diolah
+  const otherStatusFields = fields.filter(
+    f => isNum(f) && !excludedIds.has(f.id) && !/\bpetugas\b|\bsls\b|\bpersen\b|\bpct\b|\bgap\b/i.test(f.label),
+  )
 
   for (const r of data.rows) {
     if (!r?.code) continue
     const code = String(r.code).slice(0, 4)
-    const open = openF ? (Number(r.values[openF.id]) || 0) : 0
-    const rawDraft = draftF ? (Number(r.values[draftF.id]) || 0) : 0
-    const reject = rejectF ? (Number(r.values[rejectF.id]) || 0) : 0
+    const open = openFields.reduce((s, f) => s + (Number(r.values[f.id]) || 0), 0)
+    const rawDraft = draftFields.reduce((s, f) => s + (Number(r.values[f.id]) || 0), 0)
+    const reject = rejectFields.reduce((s, f) => s + (Number(r.values[f.id]) || 0), 0)
     const draft = rawDraft + reject
+    const otherStatusSum = otherStatusFields.reduce((s, f) => s + (Number(r.values[f.id]) || 0), 0)
     let done = doneF ? (Number(r.values[doneF.id]) || 0) : 0
     let target = totalF ? (Number(r.values[totalF.id]) || 0) : 0
 
     if (totalF && target > 0) {
-      // Reject Admin termasuk Draft, sehingga Selain Open & Draft = Target - Open - (Draft + Reject)
+      // Semua status selain Open, Draft, dan Reject (termasuk Submit, Approved/Completed/Edited by admin, dll.) masuk Diolah
       done = Math.max(0, target - open - draft)
-    } else if (openF || draftF || rejectF || doneF) {
+    } else if (otherStatusFields.length > 0) {
+      done = otherStatusSum
+      target = open + draft + done
+    } else if (openFields.length || draftFields.length || rejectFields.length || doneF) {
       if (reject > 0 && doneF && /\bdiolah\b/i.test(doneF.label) && done >= reject) {
         done = Math.max(0, done - reject)
       }
