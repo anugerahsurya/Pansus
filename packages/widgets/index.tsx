@@ -215,7 +215,7 @@ function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefine
     let done = doneF ? (Number(r.values[doneF.id]) || 0) : 0
     let target = totalF ? (Number(r.values[totalF.id]) || 0) : 0
 
-    if (!totalF && (openF || draftF || doneF)) {
+    if ((!totalF || target <= 0) && (openF || draftF || doneF)) {
       target = open + draft + done
     } else if (totalF && !doneF) {
       done = Math.max(0, target - open - draft)
@@ -860,6 +860,14 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     }
     return tones
   }, [data.rows, data.detail, widget.badgeFields])
+  const rlSchedule = useMemo(() => {
+    const cfg = report.definition.summaryReport
+    const hasAutoRl = report.definition.datasets.some(ds => !ds.join && ds.grain === 'district' && /^status\s+/i.test(ds.label) && report.data[ds.id]?.rows?.length)
+    if (cfg?.mode === 'rl_table' || (cfg?.mode === undefined && hasAutoRl)) {
+      return computeScheduleTarget(report.condition.date, cfg?.startDate, cfg?.endDate)
+    }
+    return null
+  }, [report.definition, report.data, report.condition.date])
   const columns = useMemo<ColumnDef<DataRow>[]>(() => {
     const parseGroup = (label: string): { group: string; label: string } | undefined => {
       const statusDot = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
@@ -870,10 +878,19 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       if (unitSuffix) return { label: unitSuffix[1].trim(), group: unitSuffix[2].trim() }
       return undefined
     }
+    const allFields = dataset.fields.filter(f => f.public && f.enabled !== false)
     const leafDefs = (widget.fields ?? []).map(id => {
       const field = dataset.fields.find(item => item.id === id)
       const rawLabel = field?.label ?? id
       const parsed = parseGroup(rawLabel)
+      const isDiolahCol = /\bdiolah\b/i.test(rawLabel) || /selain\s*open/i.test(rawLabel)
+      const groupName = parsed?.group
+      const siblingFields = groupName
+        ? allFields.filter(f => parseGroup(f.label)?.group?.toLowerCase() === groupName.toLowerCase())
+        : allFields
+      const siblingTotalField = isDiolahCol ? siblingFields.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label)) : undefined
+      const siblingOpenField = isDiolahCol ? siblingFields.find(f => /\bopen\b/i.test(f.label)) : undefined
+      const siblingDraftField = isDiolahCol ? siblingFields.find(f => /\bdraft?\b/i.test(f.label)) : undefined
       const def: ColumnDef<DataRow> = {
         id,
         header: parsed ? parsed.label : rawLabel,
@@ -905,6 +922,29 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             }
           }
           const formatted = shown(val, field?.unit)
+          let trackBadge: ReactNode = null
+          if (rlSchedule && typeof val === 'number' && Number.isFinite(val)) {
+            let ratio: number | null = null
+            if (field?.unit === 'percent') {
+              ratio = val
+            } else if (isDiolahCol) {
+              const rowVals = context.row.original.values
+              let tot = siblingTotalField ? (Number(rowVals[siblingTotalField.id]) || 0) : 0
+              if (tot <= 0) {
+                const o = siblingOpenField ? (Number(rowVals[siblingOpenField.id]) || 0) : 0
+                const d = siblingDraftField ? (Number(rowVals[siblingDraftField.id]) || 0) : 0
+                tot = o + d + val
+              }
+              if (tot > 0) ratio = val / tot
+            }
+            if (ratio != null) {
+              const met = ratio >= rlSchedule.cumulativeTarget
+              const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
+              trackBadge = <span className={`track-pill ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+                {field?.unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
+              </span>
+            }
+          }
           const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
           if (showDelta && field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
             const prev = baselineByCode.get(context.row.original.code)?.values[id]
@@ -930,13 +970,14 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                   ? `Perubahan terhadap nilai sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
                   : `Perubahan terhadap nilai periode sebelumnya: ${shown(prev, field.unit)}`
                 return <div className="cell-metric">
-                  <span>{formatted}</span>
+                  <span className="cell-metric-main">{formatted}{trackBadge}</span>
                   <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{deltaText}</small>
                   <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>
                 </div>
               }
             }
           }
+          if (trackBadge) return <div className="cell-metric"><span className="cell-metric-main">{formatted}{trackBadge}</span></div>
           return formatted
         },
       }
@@ -1038,7 +1079,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     XLSX.writeFile(book, `${slug}-${report.condition.date}${hasActiveFilters ? '-filtered' : ''}.xlsx`)
   }
   return <article className="panel area-panel" data-widget-id={widget.id}>
-    <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{!print && hasActiveFilters ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}{activeColFilters.length > 0 && ' · difilter'}</p></div>
+    <div className="area-title"><div><h3>{widget.title}</h3><p>{visibleCount}{!print && hasActiveFilters ? ' dari ' + data.rows.length : ''} {rowLabel}{villages && ` · ${villages.parents.length} desa/kelurahan`}{term && ' sesuai pencarian'}{activeColFilters.length > 0 && ' · difilter'}{rlSchedule && <> · Target kumulatif Hari ke-{rlSchedule.elapsedDays}: <strong>{pct.format(rlSchedule.cumulativeTarget)}</strong> ({pct.format(rlSchedule.dailyRate)}/hari)</>}</p></div>
       {!print && <div className="area-actions">
         {villageGrouping && <label className="check village-grouping"><input type="checkbox" checked={groupingEnabled} onChange={event => villageGrouping.onChange(event.target.checked)} /> Kelompokkan per desa/kelurahan</label>}
         <label className="search compact-search"><Search size={16} /><input aria-label={`Cari ${searchLabel} pada ${dataset.label}`} value={query} onChange={event => setQuery(event.target.value)} placeholder={subSls ? 'Cari desa atau Sub-SLS…' : `Cari ${entity}…`} /></label>

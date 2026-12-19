@@ -1080,6 +1080,10 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .rl-target-label { font-weight: 700; }
 .rl-target-legend { margin: 6px 0 0; font-size: .74rem; color: #6e5947; }
 .rl-summary-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px solid #e6d7c3; font-size: .76rem; color: #6e5947; font-weight: 600; }
+.cell-metric-main { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.track-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.track-pill.is-met { background: #dcfce7; color: #166534; }
+.track-pill.is-behind { background: #fee2e2; color: #991b1b; }
 @media (max-width: 720px) { .map-stage { grid-template-columns: 1fr; } }
 @media screen and (max-width: 767px) {
   html { font-size: 14px; }
