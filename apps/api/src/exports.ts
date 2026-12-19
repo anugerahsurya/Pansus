@@ -60,7 +60,14 @@ export class Exports {
     if (job.status !== 'ready' || !job.extension) fail(409, 'NOT_READY', 'Laporan sedang diproses.')
     const bytes = await this.app.objects.get(keyFor(job, job.extension)).catch(() => fail(404, 'NOT_FOUND', 'Berkas laporan tidak tersedia. Buat laporan baru.'))
     await this.authorised(credentials, id)
-    return { bytes, filename: `${dashboard.slug}.${job.extension}` }
+    const now = new Date()
+    const tanggal = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' }).format(now)
+    const jam = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).format(now).replace(':', '.')
+    const rawTitle = (dashboard.draft.title ?? dashboard.slug).trim()
+    const baseName = /rekonsiliasi\s+lapangan/i.test(rawTitle) || /rekonsiliasi/i.test(dashboard.slug)
+      ? 'Progres Rekonsiliasi Lapangan'
+      : rawTitle.replace(/[\\/:*?"<>|]+/g, '').trim() || dashboard.slug
+    return { bytes, filename: `${baseName} - ${tanggal} - ${jam} WIB.${job.extension}` }
   }
   async ticket(key: string) {
     if (!/^[\w-]{43}$/.test(key)) fail(404, 'NOT_FOUND', 'Tiket laporan tidak tersedia.')
