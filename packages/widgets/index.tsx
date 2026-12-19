@@ -464,6 +464,7 @@ function RlSummaryExport({ report }: { report: Report }) {
         </div>
       </div>
       <p className="rl-target-legend">Hijau: di atas target kumulatif. Kuning: sama dengan target. Merah: di bawah target. Rekap provinsi memakai target tertimbang wilayah.</p>
+      <p className="rl-target-legend"><strong>Keterangan status:</strong> <em>Draft</em> mencakup Draft dan Reject (termasuk Reject Admin). <em>Selain Open &amp; Draft (Diolah)</em> mencakup Submit, Approved by Admin, Completed by Admin, Edited by Admin, dan status lainnya selain Open, Draft, serta Reject.</p>
     </section>
 
     <footer className="rl-summary-footer">
@@ -1290,6 +1291,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         </td>
       })}</tr></tfoot>}
     </table></div>
+    {rlSchedule && <p className="table-status-note"><strong>Keterangan status:</strong> <em>Draft</em> mencakup Draft dan Reject (termasuk Reject Admin). <em>Diolah (Selain Open &amp; Draft)</em> mencakup Submit, Approved by Admin, Completed by Admin, Edited by Admin, dan status lainnya selain Open, Draft, serta Reject.</p>}
     {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && hasActiveFilters &&
       <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all'); setColFilters({}) }}>Tampilkan semua</button>}</p>}
     {paginated && <div className="result-pagination" aria-label={`Halaman ${entity}`}>
