@@ -1168,8 +1168,55 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       {showFooter && !people && <tfoot><tr><th scope="row">{subSls ? 'Total cakupan' : 'Provinsi Sumatera Barat'}{query && <small>{subSls ? 'Seluruh Sub-SLS' : 'Seluruh provinsi'}</small>}</th>{(widget.fields ?? []).map(id => {
         const field = dataset.fields.find(field => field.id === id)
         const result = aggregate(data, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset)
+        const unit = widget.provinceFooter?.rules[id]?.op === 'ratioOfSums' ? 'percent' : field?.unit
+        const formattedFooter = shown(result.value, unit)
+        let footerBadge: ReactNode = null
+        if (rlSchedule && typeof result.value === 'number' && Number.isFinite(result.value)) {
+          let ratio: number | null = null
+          const rawLabel = field?.label ?? id
+          const isDiolahCol = /\bdiolah\b/i.test(rawLabel) || /selain\s*open/i.test(rawLabel)
+          if (unit === 'percent') {
+            ratio = result.value
+          } else if (isDiolahCol) {
+            const parseGroupLabel = (label: string) => {
+              const s = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
+              if (s) return s[2].trim()
+              const d = label.match(/^(.+?)\s*·\s*(.+)$/)
+              if (d) return d[2].trim()
+              const u = label.match(/^(Open|Draft|Submit|Reject|Diolah|Total|Capaian|Persentase)\s+(Usaha|Individu|Keluarga)$/i)
+              if (u) return u[2].trim()
+              return undefined
+            }
+            const gName = parseGroupLabel(rawLabel)
+            const pubFields = dataset.fields.filter(f => f.public && f.enabled !== false)
+            const sibs = gName ? pubFields.filter(f => parseGroupLabel(f.label)?.toLowerCase() === gName.toLowerCase()) : pubFields
+            const totF = sibs.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label))
+            const openF = sibs.find(f => /\bopen\b/i.test(f.label))
+            const draftF = sibs.find(f => /\bdraft?\b/i.test(f.label))
+            let totSum = 0
+            for (const r of data.rows) {
+              const diolahVal = Number(r.values[id]) || 0
+              const rowTot = totF ? (Number(r.values[totF.id]) || 0) : 0
+              if (rowTot > 0) {
+                totSum += rowTot
+              } else {
+                const o = openF ? (Number(r.values[openF.id]) || 0) : 0
+                const d = draftF ? (Number(r.values[draftF.id]) || 0) : 0
+                totSum += o + d + diolahVal
+              }
+            }
+            if (totSum > 0) ratio = result.value / totSum
+          }
+          if (ratio != null) {
+            const met = ratio >= rlSchedule.cumulativeTarget
+            const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
+            footerBadge = <span className={`track-pill ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+              {unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
+            </span>
+          }
+        }
         return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
-          {shown(result.value, widget.provinceFooter?.rules[id]?.op === 'ratioOfSums' ? 'percent' : field?.unit)}
+          {footerBadge ? <div className="cell-metric"><span className="cell-metric-main">{formattedFooter}{footerBadge}</span></div> : formattedFooter}
           {print && result.reason && <small>{result.reason}</small>}
         </td>
       })}</tr></tfoot>}
