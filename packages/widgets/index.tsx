@@ -204,11 +204,12 @@ function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefine
   const fields = dataset.fields.filter(f => f.public && f.enabled !== false)
   const openF = findFieldByNames(fields, cfg?.openField, [/^open$/i, /\bopen\b/i])
   const draftF = findFieldByNames(fields, cfg?.draftField, [/^draft$/i, /^draf$/i, /\bdraft?\b/i])
-  const totalF = findFieldByNames(fields, cfg?.totalField, [/^target$/i, /^total$/i, /^assignment$/i, /\btarget\b/i, /\bassignment\b/i])
-  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk$/i, /^done$/i, /selain\s*open/i])
+  const totalF = findFieldByNames(fields, cfg?.totalField, [/^target$/i, /^total$/i, /^assignment$/i, /\btotal\b/i, /\btarget\b/i, /\bassignment\b/i])
+  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk\b/i, /^done$/i, /\bdiolah\b/i, /\bsubmit\b/i, /\bselesai\b/i, /selain\s*open/i])
 
   for (const r of data.rows) {
-    const code = r.code.slice(0, 4)
+    if (!r?.code) continue
+    const code = String(r.code).slice(0, 4)
     const open = openF ? (Number(r.values[openF.id]) || 0) : 0
     const draft = draftF ? (Number(r.values[draftF.id]) || 0) : 0
     let done = doneF ? (Number(r.values[doneF.id]) || 0) : 0
@@ -249,10 +250,23 @@ function shortDateLabel(iso: string): string {
   return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(dt)
 }
 
+function selectRlDatasets(datasets: Dataset[], dataMap: Record<string, DatasetData>, preferredIds?: string[]): Dataset[] {
+  const withData = datasets.filter(ds => dataMap[ds.id]?.rows?.length)
+  if (preferredIds?.length) {
+    const picked = withData.filter(ds => preferredIds.includes(ds.id))
+    if (picked.length) return picked
+  }
+  const nonJoinDistrict = withData.filter(ds => !ds.join && ds.grain === 'district')
+  const statusNamed = nonJoinDistrict.filter(ds => /^status\s+/i.test(ds.label))
+  if (statusNamed.length) return statusNamed
+  if (nonJoinDistrict.length) return nonJoinDistrict
+  return withData
+}
+
 function RlSummaryExport({ report }: { report: Report }) {
   const { definition } = report
   const cfg = definition.summaryReport
-  const sources = definition.datasets.filter(dataset => report.data[dataset.id])
+  const sources = selectRlDatasets(definition.datasets, report.data)
   const schedule = computeScheduleTarget(report.condition.date, cfg?.startDate, cfg?.endDate)
 
   const aggregateAll = (snapshot: Record<string, DatasetData> | null | undefined) => {
@@ -1118,11 +1132,14 @@ function classifyMapRatio(ratio: number | null) {
 
 function SumbarMapWidget({ widget, dataset, report }: { widget: Widget; dataset: Dataset; report: Report }) {
   const availableDatasets = useMemo(
-    () => report.definition.datasets.filter(ds => report.data[ds.id]?.rows?.length),
-    [report.definition.datasets, report.data],
+    () => selectRlDatasets(report.definition.datasets, report.data, widget.mapDatasets),
+    [report.definition.datasets, report.data, widget.mapDatasets],
   )
-  const [activeDatasetId, setActiveDatasetId] = useState<string>(dataset.id)
-  const selectedDataset = availableDatasets.find(ds => ds.id === activeDatasetId) ?? dataset
+  const defaultDsId = availableDatasets.some(ds => ds.id === dataset.id)
+    ? dataset.id
+    : (availableDatasets[0]?.id ?? dataset.id)
+  const [activeDatasetId, setActiveDatasetId] = useState<string>(defaultDsId)
+  const selectedDataset = availableDatasets.find(ds => ds.id === activeDatasetId) ?? availableDatasets[0] ?? dataset
   const currentData = report.data[selectedDataset.id] ?? empty
   const [selectedCode, setSelectedCode] = useState<string | null>(null)
   const [hoveredCode, setHoveredCode] = useState<string | null>(null)
@@ -1135,7 +1152,8 @@ function SumbarMapWidget({ widget, dataset, report }: { widget: Widget; dataset:
       const targetId = widget.target
       const maxActual = !targetId ? Math.max(1, ...data.rows.map(r => Number(r.values[fieldId]) || 0)) : 1
       for (const r of data.rows) {
-        const code = r.code.slice(0, 4)
+        if (!r?.code) continue
+        const code = String(r.code).slice(0, 4)
         const actual = Number(r.values[fieldId]) || 0
         const target = targetId ? (Number(r.values[targetId]) || 0) : null
         const ratio = target != null ? (target > 0 ? actual / target : null) : actual / maxActual

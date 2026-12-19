@@ -776,6 +776,24 @@ function WidgetEditor({ widget, definition, rows, onChange }: { widget: Widget; 
         <p className="muted-text">Angka hari akan bertambah otomatis (Hari 1, Hari 2, Hari 3, dst.) seiring pertambahan hari dari tanggal mulai.</p>
       </div>
     })()}
+    {widget.type === 'map' && definition.datasets.length > 1 && <div className="form-stack">
+      <span className="muted-text">Dataset yang ditampilkan di peta (opsional, kosongkan untuk otomatis)</span>
+      <div className="check-grid">
+        {definition.datasets.map(ds => {
+          const checked = widget.mapDatasets?.includes(ds.id) ?? false
+          return <label className="check-option" key={ds.id}>
+            <input type="checkbox" checked={checked} onChange={event => {
+              const current = widget.mapDatasets ?? []
+              const next = event.target.checked
+                ? [...current, ds.id]
+                : current.filter(id => id !== ds.id)
+              onChange({ ...widget, mapDatasets: next.length ? next : undefined })
+            }} />
+            <span>{ds.label}</span>
+          </label>
+        })}
+      </div>
+    </div>}
     {widget.type === 'link' && <label>Alamat tautan (HTTPS/HTTP)<input type="url" value={widget.url ?? ''} onChange={event => onChange({ ...widget, url: event.target.value || undefined })} /></label>}
     {['text', 'day_counter', 'link', 'schedule', 'bars', 'donut'].includes(widget.type) && <div className="form-stack">
       <label>{widget.type === 'text' ? 'Isi teks / penjelasan' : 'Keterangan'}<textarea value={widget.description ?? ''} maxLength={1000} placeholder={widget.type === 'text' ? 'Tulis penjelasan atau sisipkan data tabel, misalnya: Periode <kolom_1>[0] · Total <sum(kolom_2)>' : 'Keterangan tambahan (bisa menyisipkan <kolom>[0])'} onChange={event => onChange({ ...widget, description: event.target.value })} /></label>

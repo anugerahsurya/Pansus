@@ -85,6 +85,7 @@ const widgetSchema = z.object({
   progressGroup: z.object({ field: idSchema, target: idSchema.optional() }).optional(),
   deltaFields: z.array(idSchema).max(16).optional(),
   badgeFields: z.array(idSchema).max(16).optional(),
+  mapDatasets: z.array(idSchema).max(16).optional(),
 })
 export const summaryReportSchema = z.object({
   mode: z.enum(['default', 'rl_table']).default('default'),
