@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef } from '@tanstack/react-table'
 import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, Download, ExternalLink, FileText, Maximize2, RotateCw, Search, X } from 'lucide-react'
 import * as XLSX from 'xlsx'
@@ -269,64 +269,70 @@ function RlSummaryExport({ report }: { report: Report }) {
   const sources = selectRlDatasets(definition.datasets, report.data)
   const schedule = computeScheduleTarget(report.condition.date, cfg?.startDate, cfg?.endDate)
 
-  const aggregateAll = (snapshot: Record<string, DatasetData> | null | undefined) => {
-    const byDistrict = new Map<string, RlDistrictMetric>()
-    if (!snapshot) return byDistrict
-    for (const ds of sources) {
-      const m = extractRlDistrictMetrics(ds, snapshot[ds.id], cfg)
-      for (const [code, val] of m.entries()) {
-        const cur = byDistrict.get(code)
-        if (cur) {
-          cur.target += val.target
-          cur.open += val.open
-          cur.draft += val.draft
-          cur.done += val.done
-        } else {
-          byDistrict.set(code, { ...val })
-        }
-      }
-    }
-    return byDistrict
+  const perSourceCurrent = sources.map(ds => ({
+    dataset: ds,
+    map: extractRlDistrictMetrics(ds, report.data[ds.id], cfg),
+  }))
+  const perSourceBaseline = report.baseline
+    ? sources.map(ds => ({
+        dataset: ds,
+        map: extractRlDistrictMetrics(ds, report.baseline?.[ds.id], cfg),
+      }))
+    : null
+
+  const presentCodes = new Set<string>()
+  for (const { map } of perSourceCurrent) {
+    for (const code of map.keys()) presentCodes.add(code)
   }
 
-  const currentMap = aggregateAll(report.data)
-  const baselineMap = report.baseline ? aggregateAll(report.baseline) : null
-
-  const orderedCodes = SUMBAR_DISTRICTS.filter(d => currentMap.has(d.code)).map(d => d.code)
-  for (const code of currentMap.keys()) {
+  const orderedCodes = SUMBAR_DISTRICTS.filter(d => presentCodes.has(d.code)).map(d => d.code)
+  for (const code of presentCodes) {
     if (!orderedCodes.includes(code)) orderedCodes.push(code)
   }
 
   const rows = orderedCodes.map(code => {
-    const d = currentMap.get(code)!
     const districtRef = SUMBAR_DISTRICTS.find(item => item.code === code)
-    const ratio = d.target > 0 ? d.done / d.target : 0
-    const base = baselineMap?.get(code)
-    const baseRatio = base && base.target > 0 ? base.done / base.target : null
-    const deltaRatio = baseRatio != null ? ratio - baseRatio : null
-    return { ...d, code, name: districtRef?.name ?? d.name, ratio, deltaRatio }
+    let fallbackName = districtRef?.name ?? code
+    const cells = perSourceCurrent.map(({ map }, idx) => {
+      const m = map.get(code)
+      if (m?.name && !districtRef) fallbackName = m.name
+      const target = m?.target ?? 0
+      const open = m?.open ?? 0
+      const draft = m?.draft ?? 0
+      const done = m?.done ?? 0
+      const ratio = target > 0 ? done / target : null
+      const base = perSourceBaseline?.[idx]?.map.get(code)
+      const baseRatio = base && base.target > 0 ? base.done / base.target : null
+      const deltaPp = ratio != null && baseRatio != null ? (ratio - baseRatio) * 100 : null
+      return { target, open, draft, done, ratio, deltaPp }
+    })
+    return { code, name: fallbackName, cells }
   })
 
-  const totals = rows.reduce(
-    (acc, r) => ({
-      target: acc.target + r.target,
-      open: acc.open + r.open,
-      draft: acc.draft + r.draft,
-      done: acc.done + r.done,
-    }),
-    { target: 0, open: 0, draft: 0, done: 0 },
-  )
-  const totalRatio = totals.target > 0 ? totals.done / totals.target : 0
-  const baseTotals = baselineMap
-    ? [...baselineMap.values()].reduce((acc, r) => ({ target: acc.target + r.target, done: acc.done + r.done }), { target: 0, done: 0 })
-    : null
-  const totalBaseRatio = baseTotals && baseTotals.target > 0 ? baseTotals.done / baseTotals.target : null
-  const totalDeltaRatio = totalBaseRatio != null ? totalRatio - totalBaseRatio : null
-  const totalDeltaDone = baseTotals ? totals.done - baseTotals.done : null
+  const sourceTotals = sources.map((_, idx) => {
+    const cur = rows.reduce(
+      (acc, r) => ({
+        target: acc.target + r.cells[idx].target,
+        open: acc.open + r.cells[idx].open,
+        draft: acc.draft + r.cells[idx].draft,
+        done: acc.done + r.cells[idx].done,
+      }),
+      { target: 0, open: 0, draft: 0, done: 0 },
+    )
+    const ratio = cur.target > 0 ? cur.done / cur.target : null
+    const baseMap = perSourceBaseline?.[idx]?.map
+    const baseTot = baseMap
+      ? [...baseMap.values()].reduce((acc, v) => ({ target: acc.target + v.target, done: acc.done + v.done }), { target: 0, done: 0 })
+      : null
+    const baseRatio = baseTot && baseTot.target > 0 ? baseTot.done / baseTot.target : null
+    const deltaPp = ratio != null && baseRatio != null ? (ratio - baseRatio) * 100 : null
+    return { ...cur, ratio, deltaPp }
+  })
 
   const endShort = shortDateLabel(schedule.end)
   const startShort = shortDateLabel(schedule.start)
-  const datasetNames = sources.map(s => s.label).join(' + ')
+  const groupColors = ['rl-grp-peach', 'rl-grp-blue', 'rl-grp-green', 'rl-grp-purple']
+  const prevDateStr = previousDay(report.condition.date)
 
   return <div className="export-summary rl-export-summary">
     <h2 className="sr-only">Ringkasan progres</h2>
@@ -337,25 +343,24 @@ function RlSummaryExport({ report }: { report: Report }) {
         {definition.description && <p className="rl-summary-sub">{definition.description}</p>}
         <p className="rl-summary-meta">
           {conditionDate(report.condition.date)} · {report.condition.time} WIB
-          {datasetNames && <> · Sumber: {datasetNames}</>}
         </p>
         {report.baseline && report.baselineCondition ? (
           <p className="rl-summary-baseline">
-            Pembanding H-1 ({conditionDate(report.baselineCondition.date)}):{' '}
-            {totalDeltaRatio != null ? `${totalDeltaRatio >= 0 ? '+' : ''}${pct.format(totalDeltaRatio)}` : '—'} progres
-            {totalDeltaDone != null ? ` (${totalDeltaDone >= 0 ? '+' : ''}${fmt.format(totalDeltaDone)} selain Open & Draft)` : ''}
+            Pembanding H-1: {conditionDate(report.baselineCondition.date)} · {report.baselineCondition.time} WIB
           </p>
         ) : (
-          <p className="rl-summary-baseline">Pembanding H-1 belum tersedia.</p>
+          <p className="rl-summary-baseline">
+            Pembanding H-1 untuk {conditionDate(prevDateStr)} belum tersedia.
+          </p>
         )}
       </div>
-      <svg className="rl-summary-art" viewBox="0 0 280 120" aria-hidden="true">
-        <circle cx="205" cy="48" r="36" fill="#f5d9a8" opacity="0.55" />
-        <path d="M0 120 Q55 58 115 92 T280 65 L280 120 Z" fill="#e6c79c" opacity="0.55" />
-        <path d="M10 120 Q95 72 185 100 T280 86 L280 120 Z" fill="#d9b17c" opacity="0.45" />
-        <path d="M168 92 L182 58 L202 74 L218 48 L234 74 L254 58 L268 92 Z" fill="#9c5a2b" />
-        <rect x="178" y="92" width="80" height="24" rx="2" fill="#b7723e" />
-        <rect x="208" y="98" width="20" height="18" fill="#6b3b18" />
+      <svg className="rl-summary-art" viewBox="0 0 320 120" aria-hidden="true">
+        <circle cx="235" cy="44" r="36" fill="#f5d9a8" opacity="0.55" />
+        <path d="M0 120 Q65 54 135 90 T320 58 L320 120 Z" fill="#e6c79c" opacity="0.55" />
+        <path d="M20 120 Q115 70 215 98 T320 82 L320 120 Z" fill="#d9b17c" opacity="0.45" />
+        <path d="M188 88 L204 46 L224 68 L242 36 L260 68 L280 46 L296 88 Z" fill="#8f4e22" />
+        <rect x="200" y="88" width="84" height="28" rx="2" fill="#b7723e" />
+        <rect x="232" y="95" width="20" height="21" fill="#6b3b18" />
       </svg>
     </header>
 
@@ -364,47 +369,72 @@ function RlSummaryExport({ report }: { report: Report }) {
         <thead>
           <tr className="rl-group-row">
             <th colSpan={2} className="rl-grp-wilayah">Wilayah</th>
-            <th colSpan={5} className="rl-grp-progress">Progres Pendataan ({datasetNames || 'RL'})</th>
+            {sources.map((ds, idx) => (
+              <th key={ds.id} colSpan={5} className={groupColors[idx % groupColors.length]}>
+                {ds.label}
+              </th>
+            ))}
           </tr>
           <tr className="rl-col-row">
             <th className="rl-col-left">Kabupaten/kota</th>
             <th className="rl-col-center">Tenggat</th>
-            <th className="rl-col-num">Target</th>
-            <th className="rl-col-num">Open</th>
-            <th className="rl-col-num">Draft</th>
-            <th className="rl-col-num">Selain Open &amp; Draft</th>
-            <th className="rl-col-num">% Progres</th>
+            {sources.map(ds => (
+              <Fragment key={ds.id}>
+                <th className="rl-col-num rl-group-start">Target</th>
+                <th className="rl-col-num">Open</th>
+                <th className="rl-col-num">Draf</th>
+                <th className="rl-col-num">Selain<br />Open &amp; Draf</th>
+                <th className="rl-col-num">Progres<br /><small>min. {pct.format(schedule.cumulativeTarget)}</small></th>
+              </Fragment>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map(row => {
-            const met = row.ratio >= schedule.cumulativeTarget
-            return <tr key={row.code}>
+          {rows.map(row => (
+            <tr key={row.code}>
               <td className="rl-col-left">{row.name}</td>
               <td className="rl-col-center"><span className="rl-deadline-pill">{endShort}</span></td>
-              <td className="rl-col-num">{fmt.format(row.target)}</td>
-              <td className="rl-col-num">{fmt.format(row.open)}</td>
-              <td className="rl-col-num">{fmt.format(row.draft)}</td>
-              <td className="rl-col-num">{fmt.format(row.done)}</td>
-              <td className={`rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`}>
-                <strong>{pct.format(row.ratio)}</strong>
-                {row.deltaRatio != null && <small>{row.deltaRatio >= 0 ? '+' : ''}{pct.format(row.deltaRatio)}</small>}
-              </td>
+              {row.cells.map((cell, idx) => {
+                const hasData = cell.ratio != null
+                const met = hasData && cell.ratio! >= schedule.cumulativeTarget
+                const cls = !hasData ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`
+                return <Fragment key={`${row.code}-${idx}`}>
+                  <td className="rl-col-num rl-group-start">{fmt.format(cell.target)}</td>
+                  <td className="rl-col-num">{fmt.format(cell.open)}</td>
+                  <td className="rl-col-num">{fmt.format(cell.draft)}</td>
+                  <td className="rl-col-num">{fmt.format(cell.done)}</td>
+                  <td className={cls}>
+                    <strong>{hasData ? pct.format(cell.ratio!) : '—'}</strong>
+                    {cell.deltaPp != null && Math.abs(cell.deltaPp) >= 0.01 && (
+                      <small>{cell.deltaPp >= 0 ? '+' : ''}{deltaFmt.format(cell.deltaPp)} pp</small>
+                    )}
+                  </td>
+                </Fragment>
+              })}
             </tr>
-          })}
+          ))}
         </tbody>
         <tfoot>
           <tr className="rl-total-row">
             <td className="rl-col-left">Sumatera Barat</td>
             <td className="rl-col-center">—</td>
-            <td className="rl-col-num">{fmt.format(totals.target)}</td>
-            <td className="rl-col-num">{fmt.format(totals.open)}</td>
-            <td className="rl-col-num">{fmt.format(totals.draft)}</td>
-            <td className="rl-col-num">{fmt.format(totals.done)}</td>
-            <td className={`rl-col-num rl-pct-cell ${totalRatio >= schedule.cumulativeTarget ? 'is-met' : 'is-behind'}`}>
-              <strong>{pct.format(totalRatio)}</strong>
-              {totalDeltaRatio != null && <small>{totalDeltaRatio >= 0 ? '+' : ''}{pct.format(totalDeltaRatio)}</small>}
-            </td>
+            {sourceTotals.map((tot, idx) => {
+              const hasData = tot.ratio != null
+              const met = hasData && tot.ratio! >= schedule.cumulativeTarget
+              const cls = !hasData ? 'rl-col-num rl-pct-cell' : `rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`
+              return <Fragment key={`tot-${idx}`}>
+                <td className="rl-col-num rl-group-start">{fmt.format(tot.target)}</td>
+                <td className="rl-col-num">{fmt.format(tot.open)}</td>
+                <td className="rl-col-num">{fmt.format(tot.draft)}</td>
+                <td className="rl-col-num">{fmt.format(tot.done)}</td>
+                <td className={cls}>
+                  <strong>{hasData ? pct.format(tot.ratio!) : '—'}</strong>
+                  {tot.deltaPp != null && Math.abs(tot.deltaPp) >= 0.01 && (
+                    <small>{tot.deltaPp >= 0 ? '+' : ''}{deltaFmt.format(tot.deltaPp)} pp</small>
+                  )}
+                </td>
+              </Fragment>
+            })}
           </tr>
         </tfoot>
       </table>
@@ -414,14 +444,14 @@ function RlSummaryExport({ report }: { report: Report }) {
       <h3>Target kumulatif hari ini</h3>
       <div className="rl-target-box">
         <div>
-          <span className="rl-target-label">Periode {startShort} – {endShort} ({schedule.totalDays} hari)</span>
+          <span className="rl-target-label">Tenggat {endShort} (Periode {startShort} – {endShort} · {schedule.totalDays} hari)</span>
           <span className="rl-target-detail">
             Target harian <strong>{pct.format(schedule.dailyRate)}</strong> · Hari ke-{schedule.elapsedDays} · Target kumulatif{' '}
             <strong>{pct.format(schedule.cumulativeTarget)}</strong>
           </span>
         </div>
       </div>
-      <p className="rl-target-legend">Hijau: mencapai target kumulatif. Merah: di bawah target.</p>
+      <p className="rl-target-legend">Hijau: mencapai target kumulatif. Merah: di bawah target. Rekap provinsi memakai target tertimbang wilayah.</p>
     </section>
 
     <footer className="rl-summary-footer">
@@ -433,7 +463,8 @@ function RlSummaryExport({ report }: { report: Report }) {
 
 export function ProgressSummary({ report }: { report: Report }) {
   const { definition } = report
-  if (definition.summaryReport?.mode === 'rl_table') {
+  const hasAutoRlStatus = definition.datasets.some(ds => !ds.join && ds.grain === 'district' && /^status\s+/i.test(ds.label) && report.data[ds.id]?.rows?.length)
+  if (definition.summaryReport?.mode === 'rl_table' || (definition.summaryReport?.mode === undefined && hasAutoRlStatus)) {
     return <RlSummaryExport report={report} />
   }
   const usedIds = new Set(definition.widgets.map(widget => widget.dataset).filter((id): id is string => Boolean(id)))

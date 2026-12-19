@@ -1054,15 +1054,20 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .rl-summary-baseline { margin: 2px 0 0; font-size: .78rem; color: #6e5947; }
 .rl-summary-art { width: 220px; height: 94px; flex-shrink: 0; }
 .rl-table-wrap { border: 1px solid #e6d7c3; border-radius: 10px; overflow: hidden; background: #fffdfa; }
-.rl-summary-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-.rl-summary-table th, .rl-summary-table td { padding: 8px 12px; border-bottom: 1px solid #efe3d2; }
-.rl-group-row th { font-size: .78rem; font-weight: 800; text-align: center; padding: 7px 10px; }
-.rl-grp-wilayah { background: #edeae3; color: #3a322a; }
-.rl-grp-progress { background: #f8e5cc; color: #6f3f16; }
-.rl-col-row th { background: #f7f1e7; color: #4a3a2c; font-weight: 700; font-size: .78rem; }
-.rl-col-left { text-align: left; font-weight: 600; }
-.rl-col-center { text-align: center; }
-.rl-col-num { text-align: right; font-variant-numeric: tabular-nums; }
+.rl-summary-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.rl-summary-table th, .rl-summary-table td { padding: 7px 8px; border-bottom: 1px solid #efe3d2; }
+.rl-group-row th { font-size: .78rem; font-weight: 800; text-align: center; padding: 7px 8px; }
+.rl-grp-wilayah { background: #e9e6df; color: #3a322a; }
+.rl-grp-peach { background: #f8e5cc; color: #6f3f16; border-left: 2px solid #fffdfa; }
+.rl-grp-blue { background: #dfeaf6; color: #1e4268; border-left: 2px solid #fffdfa; }
+.rl-grp-green { background: #ddf0e4; color: #195335; border-left: 2px solid #fffdfa; }
+.rl-grp-purple { background: #eae3f5; color: #432b6b; border-left: 2px solid #fffdfa; }
+.rl-col-row th { background: #faf6ef; color: #4a3a2c; font-weight: 700; font-size: .72rem; line-height: 1.2; vertical-align: bottom; }
+.rl-col-row th small { display: block; font-size: .65rem; font-weight: 600; color: #7a6450; margin-top: 2px; }
+.rl-group-start { border-left: 1px solid #e6d7c3; }
+.rl-col-left { text-align: left; font-weight: 600; white-space: nowrap; }
+.rl-col-center { text-align: center; white-space: nowrap; }
+.rl-col-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rl-deadline-pill { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #eef2f6; color: #334155; font-size: .75rem; font-weight: 700; }
 .rl-pct-cell.is-met { background: #dcfce7; color: #166534; }
 .rl-pct-cell.is-behind { background: #fee2e2; color: #991b1b; }
