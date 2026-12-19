@@ -1078,9 +1078,9 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .rl-target-label { font-weight: 700; }
 .rl-target-legend { margin: 5px 0 0; font-size: .72rem; color: var(--muted); }
 .rl-summary-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: .74rem; color: var(--muted); font-weight: 600; }
-.cell-metric-main { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; line-height: 1.25; }
-.track-cell { display: inline-flex; align-items: center; gap: 3px; font-size: .72rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-.track-arrow { font-style: normal; font-size: .56rem; line-height: 1; }
+.cell-metric-top { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+.track-pct { font-size: .74rem; font-weight: 700; opacity: .9; }
+.cell-delta-empty { font-size: .68rem; font-weight: 600; color: var(--muted); opacity: .75; }
 .track-cell.is-met { color: #15803d; }
 .track-cell.is-behind { color: #b91c1c; }
 td:has(.track-cell.is-met) { background: #f0fdf4; color: #14532d; }

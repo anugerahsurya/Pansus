@@ -900,7 +900,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             }
           }
           const formatted = shown(val, field?.unit)
-          let trackBadge: ReactNode = null
+          let trackInfo: { met: boolean; label: string; tip: string } | null = null
           if (rlSchedule && typeof val === 'number' && Number.isFinite(val)) {
             let ratio: number | null = null
             if (field?.unit === 'percent') {
@@ -917,14 +917,16 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             }
             if (ratio != null) {
               const met = ratio >= rlSchedule.cumulativeTarget
-              const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
-              trackBadge = <span className={`track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
-                <i className="track-arrow" aria-hidden="true">{met ? '▲' : '▼'}</i>
-                {field?.unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
-              </span>
+              const tip = `${met ? 'On track' : 'Di bawah target'} · Progres ${pct.format(ratio)} vs target kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct.format(rlSchedule.cumulativeTarget)})`
+              trackInfo = {
+                met,
+                label: field?.unit === 'percent' ? '' : pct.format(ratio),
+                tip,
+              }
             }
           }
           const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
+          let deltaNode: ReactNode = null
           if (showDelta && field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
             const prev = baselineByCode.get(context.row.original.code)?.values[id]
             if (typeof prev === 'number' && Number.isFinite(prev)) {
@@ -948,15 +950,25 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                 const prevLabel = report.baselineCondition
                   ? `Perubahan terhadap nilai sebelumnya (${conditionDate(report.baselineCondition.date)} · ${report.baselineCondition.time} WIB): ${shown(prev, field.unit)}`
                   : `Perubahan terhadap nilai periode sebelumnya: ${shown(prev, field.unit)}`
-                return <div className="cell-metric">
-                  <span className="cell-metric-main">{formatted}{trackBadge}</span>
-                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{deltaText}</small>
-                  <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>
-                </div>
+                deltaNode = <>
+                  <small className={diff > 0 ? 'cell-delta up' : 'cell-delta down'} title={prevLabel}>{diff > 0 ? '▲' : '▼'} {deltaText}</small>
+                  {!trackInfo && <small className="cell-prev" title={prevLabel}>dr {shown(prev, field.unit)}{periodTag ? ` (${periodTag})` : ''}</small>}
+                </>
               }
             }
           }
-          if (trackBadge) return <div className="cell-metric"><span className="cell-metric-main">{formatted}{trackBadge}</span></div>
+          if (trackInfo) {
+            return <div className={`cell-metric track-cell ${trackInfo.met ? 'is-met' : 'is-behind'}`} title={trackInfo.tip}>
+              <span className="cell-metric-top">
+                <strong>{formatted}</strong>
+                {trackInfo.label && <span className="track-pct">({trackInfo.label})</span>}
+              </span>
+              {deltaNode ?? <small className="cell-delta-empty" title="Belum ada data pembanding H-1">Δ -</small>}
+            </div>
+          }
+          if (deltaNode) {
+            return <div className="cell-metric"><span>{formatted}</span>{deltaNode}</div>
+          }
           return formatted
         },
       }
@@ -1189,15 +1201,27 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           }
           if (ratio != null) {
             const met = ratio >= rlSchedule.cumulativeTarget
-            const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
-            footerBadge = <span className={`track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
-              <i className="track-arrow" aria-hidden="true">{met ? '▲' : '▼'}</i>
-              {unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
-            </span>
+            const tip = `${met ? 'On track' : 'Di bawah target'} · Progres ${pct.format(ratio)} vs target kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct.format(rlSchedule.cumulativeTarget)})`
+            const baseData = report.baseline?.[dataset.id]
+            const baseAgg = baseData ? aggregate(baseData, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset) : null
+            const baseVal = typeof baseAgg?.value === 'number' && Number.isFinite(baseAgg.value) ? baseAgg.value : null
+            const diff = baseVal != null ? result.value - baseVal : null
+            const deltaText = diff != null && Math.abs(diff) > 1e-6
+              ? (unit === 'percent' ? `${diff > 0 ? '+' : ''}${deltaFmt.format(diff * 100)} pp` : `${diff > 0 ? '+' : ''}${fmt.format(diff)}`)
+              : null
+            footerBadge = <div className={`cell-metric track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+              <span className="cell-metric-top">
+                <strong>{formattedFooter}</strong>
+                {unit !== 'percent' && <span className="track-pct">({pct.format(ratio)})</span>}
+              </span>
+              {deltaText
+                ? <small className={diff! > 0 ? 'cell-delta up' : 'cell-delta down'}>{diff! > 0 ? '▲' : '▼'} {deltaText}</small>
+                : <small className="cell-delta-empty" title="Belum ada data pembanding H-1">Δ -</small>}
+            </div>
           }
         }
         return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
-          {footerBadge ? <div className="cell-metric"><span className="cell-metric-main">{formattedFooter}{footerBadge}</span></div> : formattedFooter}
+          {footerBadge ?? formattedFooter}
           {print && result.reason && <small>{result.reason}</small>}
         </td>
       })}</tr></tfoot>}
