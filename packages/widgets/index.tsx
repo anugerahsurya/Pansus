@@ -1,18 +1,55 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef } from '@tanstack/react-table'
-import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, Download, ExternalLink, FileText, Maximize2, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, Download, ExternalLink, FileText, Maximize2, RotateCw, Search, X } from 'lucide-react'
 import * as XLSX from 'xlsx'
-import type { CollectionReport, DataRow, Dataset, Field, Report, Value, Widget } from '../contracts/index'
+import type { CollectionReport, DataRow, Dataset, DatasetData, Field, Report, SummaryReportConfig, Value, Widget } from '../contracts/index'
 import { formatDateTime } from '../contracts/datetime'
 import { groupedBarLimit, singleBarLimit } from '../contracts/visualization'
 import { aggregate, delta, evaluateCardFilter, evaluateCardFormula, indicator, interpolateTemplate, previousDay, progressBand, progressBands, progressRate, sortRows, weightedTarget, type ProgressBand } from '../metrics/index'
 import { pesPace, pesRegions } from '../../templates/regions'
 import { api, conditionDate, fmt, pct, type Sorts } from '../../apps/web/src/api'
 import { villageGroups } from './village-groups'
+import { SUMBAR_DISTRICTS, SUMBAR_MAP_VIEWBOX } from './sumbar-map'
 
 const stateColors = ['var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))', 'var(--report-series-2, var(--bps-green))', 'var(--report-accent, var(--brand))', 'var(--report-deep, var(--brand-dark))']
 const barColors = ['var(--report-accent, var(--brand))', 'var(--report-series-2, var(--bps-green))', 'var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))']
 const deltaFmt = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 })
+
+function useCountUp(target: number | null | undefined, enabled: boolean, durationMs = 450) {
+  const [display, setDisplay] = useState<number | null>(target ?? null)
+  const prevRef = useRef<number>(typeof target === 'number' && Number.isFinite(target) ? target : 0)
+
+  useEffect(() => {
+    if (!enabled || typeof target !== 'number' || !Number.isFinite(target)) {
+      setDisplay(target ?? null)
+      if (typeof target === 'number' && Number.isFinite(target)) prevRef.current = target
+      return
+    }
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setDisplay(target)
+      prevRef.current = target
+      return
+    }
+    const from = prevRef.current === target ? 0 : prevRef.current
+    const start = performance.now()
+    let raf = 0
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setDisplay(from + (target - from) * eased)
+      if (t < 1) {
+        raf = requestAnimationFrame(step)
+      } else {
+        setDisplay(target)
+        prevRef.current = target
+      }
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [target, enabled, durationMs])
+
+  return display
+}
 const empty = { rows: [] }
 const rowLabels = {
   district: { entity: 'wilayah', rowHeader: 'Kabupaten / Kota', emptyMessage: 'Data wilayah belum tersedia.' },
@@ -43,7 +80,7 @@ function semanticBadgeTone(value: string): 'success' | 'warning' | 'danger' | un
 }
 
 export const widgetLabels: Record<Widget['type'], string> = {
-  progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', day_counter: 'Kartu hari kegiatan', schedule: 'Kartu jadwal', link: 'Kartu tautan',
+  progress: 'Kartu progres', kpi: 'Kartu angka', bars: 'Grafik batang', donut: 'Diagram donat', table: 'Tabel wilayah', text: 'Kartu teks', day_counter: 'Kartu hari kegiatan', schedule: 'Kartu jadwal', link: 'Kartu tautan', velocity: 'Tren & laju harian', map: 'Peta wilayah',
 }
 
 function HeroArt({ art }: { art?: Report['definition']['heroArt'] }) {
@@ -151,8 +188,240 @@ function SummaryNumbers({ total, entity, summary, exportMode }: {
   </dl>
 }
 
+type RlDistrictMetric = { name: string; target: number; open: number; draft: number; done: number }
+
+function findFieldByNames(fields: Field[], preferredId: string | undefined, patterns: RegExp[]): Field | undefined {
+  if (preferredId) {
+    const exact = fields.find(f => f.id === preferredId)
+    if (exact) return exact
+  }
+  return fields.find(f => patterns.some(re => re.test(f.id) || re.test(f.label)))
+}
+
+function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefined, cfg?: SummaryReportConfig): Map<string, RlDistrictMetric> {
+  const result = new Map<string, RlDistrictMetric>()
+  if (!data?.rows?.length) return result
+  const fields = dataset.fields.filter(f => f.public && f.enabled !== false)
+  const openF = findFieldByNames(fields, cfg?.openField, [/^open$/i, /\bopen\b/i])
+  const draftF = findFieldByNames(fields, cfg?.draftField, [/^draft$/i, /^draf$/i, /\bdraft?\b/i])
+  const totalF = findFieldByNames(fields, cfg?.totalField, [/^target$/i, /^total$/i, /^assignment$/i, /\btarget\b/i, /\bassignment\b/i])
+  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk$/i, /^done$/i, /selain\s*open/i])
+
+  for (const r of data.rows) {
+    const code = r.code.slice(0, 4)
+    const open = openF ? (Number(r.values[openF.id]) || 0) : 0
+    const draft = draftF ? (Number(r.values[draftF.id]) || 0) : 0
+    let done = doneF ? (Number(r.values[doneF.id]) || 0) : 0
+    let target = totalF ? (Number(r.values[totalF.id]) || 0) : 0
+
+    if (!totalF && (openF || draftF || doneF)) {
+      target = open + draft + done
+    } else if (totalF && !doneF) {
+      done = Math.max(0, target - open - draft)
+    }
+
+    const prev = result.get(code)
+    if (prev) {
+      prev.target += target
+      prev.open += open
+      prev.draft += draft
+      prev.done += done
+    } else {
+      result.set(code, { name: r.name, target, open, draft, done })
+    }
+  }
+  return result
+}
+
+function computeScheduleTarget(conditionDateStr: string, startDate?: string, endDate?: string) {
+  const start = startDate || '2026-12-16'
+  const end = endDate || '2026-12-23'
+  const totalDays = Math.max(1, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1)
+  const dailyRate = 1 / totalDays
+  const diffFromStart = Math.round((Date.parse(`${conditionDateStr}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000)
+  const elapsedDays = diffFromStart < 0 ? 0 : Math.min(totalDays, diffFromStart + 1)
+  const cumulativeTarget = Math.min(1, elapsedDays * dailyRate)
+  return { start, end, totalDays, dailyRate, elapsedDays, cumulativeTarget }
+}
+
+function shortDateLabel(iso: string): string {
+  const dt = new Date(`${iso}T00:00:00Z`)
+  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(dt)
+}
+
+function RlSummaryExport({ report }: { report: Report }) {
+  const { definition } = report
+  const cfg = definition.summaryReport
+  const sources = definition.datasets.filter(dataset => report.data[dataset.id])
+  const schedule = computeScheduleTarget(report.condition.date, cfg?.startDate, cfg?.endDate)
+
+  const aggregateAll = (snapshot: Record<string, DatasetData> | null | undefined) => {
+    const byDistrict = new Map<string, RlDistrictMetric>()
+    if (!snapshot) return byDistrict
+    for (const ds of sources) {
+      const m = extractRlDistrictMetrics(ds, snapshot[ds.id], cfg)
+      for (const [code, val] of m.entries()) {
+        const cur = byDistrict.get(code)
+        if (cur) {
+          cur.target += val.target
+          cur.open += val.open
+          cur.draft += val.draft
+          cur.done += val.done
+        } else {
+          byDistrict.set(code, { ...val })
+        }
+      }
+    }
+    return byDistrict
+  }
+
+  const currentMap = aggregateAll(report.data)
+  const baselineMap = report.baseline ? aggregateAll(report.baseline) : null
+
+  const orderedCodes = SUMBAR_DISTRICTS.filter(d => currentMap.has(d.code)).map(d => d.code)
+  for (const code of currentMap.keys()) {
+    if (!orderedCodes.includes(code)) orderedCodes.push(code)
+  }
+
+  const rows = orderedCodes.map(code => {
+    const d = currentMap.get(code)!
+    const districtRef = SUMBAR_DISTRICTS.find(item => item.code === code)
+    const ratio = d.target > 0 ? d.done / d.target : 0
+    const base = baselineMap?.get(code)
+    const baseRatio = base && base.target > 0 ? base.done / base.target : null
+    const deltaRatio = baseRatio != null ? ratio - baseRatio : null
+    return { ...d, code, name: districtRef?.name ?? d.name, ratio, deltaRatio }
+  })
+
+  const totals = rows.reduce(
+    (acc, r) => ({
+      target: acc.target + r.target,
+      open: acc.open + r.open,
+      draft: acc.draft + r.draft,
+      done: acc.done + r.done,
+    }),
+    { target: 0, open: 0, draft: 0, done: 0 },
+  )
+  const totalRatio = totals.target > 0 ? totals.done / totals.target : 0
+  const baseTotals = baselineMap
+    ? [...baselineMap.values()].reduce((acc, r) => ({ target: acc.target + r.target, done: acc.done + r.done }), { target: 0, done: 0 })
+    : null
+  const totalBaseRatio = baseTotals && baseTotals.target > 0 ? baseTotals.done / baseTotals.target : null
+  const totalDeltaRatio = totalBaseRatio != null ? totalRatio - totalBaseRatio : null
+  const totalDeltaDone = baseTotals ? totals.done - baseTotals.done : null
+
+  const endShort = shortDateLabel(schedule.end)
+  const startShort = shortDateLabel(schedule.start)
+  const datasetNames = sources.map(s => s.label).join(' + ')
+
+  return <div className="export-summary rl-export-summary">
+    <h2 className="sr-only">Ringkasan progres</h2>
+    <header className="rl-summary-hero">
+      <div className="rl-summary-hero-copy">
+        <span className="rl-summary-eyebrow">{definition.satker.toUpperCase()}</span>
+        <h1>{definition.title}</h1>
+        {definition.description && <p className="rl-summary-sub">{definition.description}</p>}
+        <p className="rl-summary-meta">
+          {conditionDate(report.condition.date)} · {report.condition.time} WIB
+          {datasetNames && <> · Sumber: {datasetNames}</>}
+        </p>
+        {report.baseline && report.baselineCondition ? (
+          <p className="rl-summary-baseline">
+            Pembanding H-1 ({conditionDate(report.baselineCondition.date)}):{' '}
+            {totalDeltaRatio != null ? `${totalDeltaRatio >= 0 ? '+' : ''}${pct.format(totalDeltaRatio)}` : '—'} progres
+            {totalDeltaDone != null ? ` (${totalDeltaDone >= 0 ? '+' : ''}${fmt.format(totalDeltaDone)} selain Open & Draft)` : ''}
+          </p>
+        ) : (
+          <p className="rl-summary-baseline">Pembanding H-1 belum tersedia.</p>
+        )}
+      </div>
+      <svg className="rl-summary-art" viewBox="0 0 280 120" aria-hidden="true">
+        <circle cx="205" cy="48" r="36" fill="#f5d9a8" opacity="0.55" />
+        <path d="M0 120 Q55 58 115 92 T280 65 L280 120 Z" fill="#e6c79c" opacity="0.55" />
+        <path d="M10 120 Q95 72 185 100 T280 86 L280 120 Z" fill="#d9b17c" opacity="0.45" />
+        <path d="M168 92 L182 58 L202 74 L218 48 L234 74 L254 58 L268 92 Z" fill="#9c5a2b" />
+        <rect x="178" y="92" width="80" height="24" rx="2" fill="#b7723e" />
+        <rect x="208" y="98" width="20" height="18" fill="#6b3b18" />
+      </svg>
+    </header>
+
+    <div className="rl-table-wrap">
+      <table className="rl-summary-table">
+        <thead>
+          <tr className="rl-group-row">
+            <th colSpan={2} className="rl-grp-wilayah">Wilayah</th>
+            <th colSpan={5} className="rl-grp-progress">Progres Pendataan ({datasetNames || 'RL'})</th>
+          </tr>
+          <tr className="rl-col-row">
+            <th className="rl-col-left">Kabupaten/kota</th>
+            <th className="rl-col-center">Tenggat</th>
+            <th className="rl-col-num">Target</th>
+            <th className="rl-col-num">Open</th>
+            <th className="rl-col-num">Draft</th>
+            <th className="rl-col-num">Selain Open &amp; Draft</th>
+            <th className="rl-col-num">% Progres</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => {
+            const met = row.ratio >= schedule.cumulativeTarget
+            return <tr key={row.code}>
+              <td className="rl-col-left">{row.name}</td>
+              <td className="rl-col-center"><span className="rl-deadline-pill">{endShort}</span></td>
+              <td className="rl-col-num">{fmt.format(row.target)}</td>
+              <td className="rl-col-num">{fmt.format(row.open)}</td>
+              <td className="rl-col-num">{fmt.format(row.draft)}</td>
+              <td className="rl-col-num">{fmt.format(row.done)}</td>
+              <td className={`rl-col-num rl-pct-cell ${met ? 'is-met' : 'is-behind'}`}>
+                <strong>{pct.format(row.ratio)}</strong>
+                {row.deltaRatio != null && <small>{row.deltaRatio >= 0 ? '+' : ''}{pct.format(row.deltaRatio)}</small>}
+              </td>
+            </tr>
+          })}
+        </tbody>
+        <tfoot>
+          <tr className="rl-total-row">
+            <td className="rl-col-left">Sumatera Barat</td>
+            <td className="rl-col-center">—</td>
+            <td className="rl-col-num">{fmt.format(totals.target)}</td>
+            <td className="rl-col-num">{fmt.format(totals.open)}</td>
+            <td className="rl-col-num">{fmt.format(totals.draft)}</td>
+            <td className="rl-col-num">{fmt.format(totals.done)}</td>
+            <td className={`rl-col-num rl-pct-cell ${totalRatio >= schedule.cumulativeTarget ? 'is-met' : 'is-behind'}`}>
+              <strong>{pct.format(totalRatio)}</strong>
+              {totalDeltaRatio != null && <small>{totalDeltaRatio >= 0 ? '+' : ''}{pct.format(totalDeltaRatio)}</small>}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+
+    <section className="rl-target-section">
+      <h3>Target kumulatif hari ini</h3>
+      <div className="rl-target-box">
+        <div>
+          <span className="rl-target-label">Periode {startShort} – {endShort} ({schedule.totalDays} hari)</span>
+          <span className="rl-target-detail">
+            Target harian <strong>{pct.format(schedule.dailyRate)}</strong> · Hari ke-{schedule.elapsedDays} · Target kumulatif{' '}
+            <strong>{pct.format(schedule.cumulativeTarget)}</strong>
+          </span>
+        </div>
+      </div>
+      <p className="rl-target-legend">Hijau: mencapai target kumulatif. Merah: di bawah target.</p>
+    </section>
+
+    <footer className="rl-summary-footer">
+      <span>{cfg?.footerLeft || 'Tim IT BPS Provinsi Sumatera Barat'}</span>
+      <span>{rows.length} kabupaten/kota</span>
+    </footer>
+  </div>
+}
+
 export function ProgressSummary({ report }: { report: Report }) {
   const { definition } = report
+  if (definition.summaryReport?.mode === 'rl_table') {
+    return <RlSummaryExport report={report} />
+  }
   const usedIds = new Set(definition.widgets.map(widget => widget.dataset).filter((id): id is string => Boolean(id)))
   const activeSources = definition.datasets.filter(dataset => report.data[dataset.id] && (!usedIds.size || usedIds.has(dataset.id)))
   const sources = activeSources.length ? activeSources : definition.datasets.filter(dataset => report.data[dataset.id])
@@ -253,6 +522,7 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
       : indicator(data, dataset, widget.field!, widget.target, widget.aggregation)
   const change = delta(data, previous, dataset, widget.field ?? '', widget.target, widget.aggregation, cardFormula, cardFilter, widget.type === 'progress')
   const value = result.value
+  const animatedValue = useCountUp(typeof value === 'number' ? value : null, !print)
   const ratio = typeof value === 'number' && result.percent ? value : null
   const metricColor = dataset.id === 'nonub' ? ' metric-green' : dataset.id === 'ub' ? ' metric-orange' : ''
   const difference = change.value == null ? null : Math.abs(change.value * (result.percent ? 100 : 1))
@@ -272,22 +542,25 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
   const aggText: Record<string, string> = {
     sum: 'jumlah', mean: 'rata-rata', median: 'median', min: 'nilai minimum', max: 'nilai maksimum', variance: 'varians', stdev: 'simpangan baku', count: 'jumlah baris terisi',
   }
-  return <article className={'panel metric' + metricColor}>
+  const [flipped, setFlipped] = useState(false)
+  const h1 = previous && (cardFilter
+    ? evaluateCardFilter(previous, dataset, cardFilter, widget.type === 'progress').value
+    : cardFormula
+      ? evaluateCardFormula(cardFormula, dataset, previous).value
+      : indicator(previous, dataset, widget.field!, widget.target, widget.aggregation).value)
+  const label = field?.label ?? widget.title
+  const target = widget.target
+  const opSym: Record<string, string> = { gte: '≥', gt: '>', eq: '=', lte: '≤', lt: '<', neq: '≠' }
+  const methodText = cardFilter ? `Cara hitung: jumlah ${entity} dengan ${fieldLabel(dataset, cardFilter.field)} ${opSym[cardFilter.op] ?? cardFilter.op} ${cardFilter.value} dari total ${data.rows.length} ${entity}.` : cardFormula ? `Rumus kartu: ${cardFormula}` :
+    target ? `Cara hitung: jumlah ${label} dibagi jumlah ${fieldLabel(dataset, target)} pada ${entity} dengan kedua angka tersedia.` :
+    widget.aggregation && widget.aggregation !== 'auto' ? `Cara hitung: ${aggText[widget.aggregation]} ${label} dari ${entity} yang memiliki nilai.` :
+    result.percent ? (people ? 'Cara hitung: rata-rata dari seluruh petugas yang memiliki nilai.' : 'Angka provinsi memakai rekap resmi dari sumber. Tabel menampilkan angka tiap wilayah.') : `Cara hitung: jumlah ${label} dari ${entity} yang memiliki nilai.`
+
+  const frontContent = <>
     <div className="metric-head"><div><span className="metric-label">{dataset.label}</span><h3>{widget.title}</h3></div>
-      {!print && <CardDetails title={widget.title} dataset={dataset} report={report}>{() => {
-        const h1 = previous && (cardFilter
-          ? evaluateCardFilter(previous, dataset, cardFilter, widget.type === 'progress').value
-          : cardFormula
-            ? evaluateCardFormula(cardFormula, dataset, previous).value
-            : indicator(previous, dataset, widget.field!, widget.target, widget.aggregation).value)
-        const label = field?.label ?? widget.title
-        const target = widget.target
-        const opSym: Record<string, string> = { gte: '≥', gt: '>', eq: '=', lte: '≤', lt: '<', neq: '≠' }
-        const methodText = cardFilter ? `Cara hitung: jumlah ${entity} dengan ${fieldLabel(dataset, cardFilter.field)} ${opSym[cardFilter.op] ?? cardFilter.op} ${cardFilter.value} dari total ${data.rows.length} ${entity}.` : cardFormula ? `Rumus kartu: ${cardFormula}` :
-          target ? `Cara hitung: jumlah ${label} dibagi jumlah ${fieldLabel(dataset, target)} pada ${entity} dengan kedua angka tersedia.` :
-          widget.aggregation && widget.aggregation !== 'auto' ? `Cara hitung: ${aggText[widget.aggregation]} ${label} dari ${entity} yang memiliki nilai.` :
-          result.percent ? (people ? 'Cara hitung: rata-rata dari seluruh petugas yang memiliki nilai.' : 'Angka provinsi memakai rekap resmi dari sumber. Tabel menampilkan angka tiap wilayah.') : `Cara hitung: jumlah ${label} dari ${entity} yang memiliki nilai.`
-        return <>
+      {!print && <div className="metric-card-tools">
+        <button type="button" className="icon-button subtle-flip" aria-label={`Balik kartu ${widget.title}`} title="Balik kartu untuk lihat rumus & delta" onClick={() => setFlipped(true)}><RotateCw size={14} aria-hidden="true" /></button>
+        <CardDetails title={widget.title} dataset={dataset} report={report}>{() => <>
           <dl className="detail-facts">
             <div><dt>Nilai saat ini</dt><dd>{shown(value, result.percent ? 'percent' : 'number')}</dd></div>
             <div><dt>Pembanding{previous && ` · ${conditionDate(report.baselineCondition?.date ?? previousDay(report.condition.date))}${report.baselineCondition?.date === report.condition.date ? ` ${report.baselineCondition.time} WIB` : ''}`}</dt><dd>{shown(h1, result.percent ? 'percent' : 'number')}</dd></div>
@@ -303,14 +576,36 @@ function Metric({ widget, dataset, report, print }: { widget: Widget; dataset: D
             if (target) values.push(shown(goal), shown(typeof actual === 'number' && typeof goal === 'number' && goal > 0 ? actual / goal : null, 'percent'))
             return { ...row, values }
           })} />}
-        </>
-      }}</CardDetails>}
+        </>}</CardDetails>
+      </div>}
     </div>
-    <div className="metric-amount"><strong>{shown(value, result.percent ? 'percent' : 'number')}</strong>{difference != null &&
+    <div className="metric-amount"><strong>{shown(typeof value === 'number' ? animatedValue : value, result.percent ? 'percent' : 'number')}</strong>{difference != null &&
       <span className={'delta ' + (!direction ? 'delta-none' : direction === 'Turun' ? 'delta-down' : 'delta-up')}>{direction === 'Turun' ? <ArrowDown size={12} aria-hidden="true" /> : direction && <ArrowUp size={12} aria-hidden="true" />} {deltaLabel}</span>}</div>
     {widget.type === 'progress' && <div className="progress-track" aria-hidden="true"><span className="chart-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, ratio ?? 0))})` }} /></div>}
     <div className="metric-foot">{cardFilter ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {entity}</span> : widget.target && !cardFormula ? <span><b>{shown(result.actual)}</b> dari {shown(result.target)} {dataset.grain === 'sub_sls' ? 'assignment' : 'target'}</span> : <span>{result.reason ?? `${result.coverage} ${entity} tercatat`}</span>}<span className="comparison-reason">{comparisonReason ?? 'vs. H−1'}</span></div>
     {pace !== null && <div className="metric-foot pace" title={ratio != null && ratio >= pace ? 'Mencapai target waktu' : 'Di bawah target waktu'}><span>Target waktu</span><b>{pct.format(pace)}</b></div>}
+  </>
+
+  if (print) {
+    return <article className={'panel metric' + metricColor}>{frontContent}</article>
+  }
+
+  return <article className={'flip-card' + (flipped ? ' is-flipped' : '')}>
+    <div className="flip-card-inner">
+      <div className={'panel metric flip-face flip-front' + metricColor}>{frontContent}</div>
+      <div className={'panel metric flip-face flip-back' + metricColor}>
+        <div className="metric-head">
+          <div><span className="metric-label">Ringkasan & Rumus</span><h3>{widget.title}</h3></div>
+          <button type="button" className="icon-button subtle-flip" aria-label={`Kembali ke depan ${widget.title}`} title="Kembali" onClick={() => setFlipped(false)}><RotateCw size={14} aria-hidden="true" /></button>
+        </div>
+        <dl className="flip-back-facts">
+          <div><dt>Saat ini</dt><dd>{shown(value, result.percent ? 'percent' : 'number')}</dd></div>
+          <div><dt>H−1</dt><dd>{shown(h1, result.percent ? 'percent' : 'number')}</dd></div>
+          <div><dt>Delta</dt><dd>{deltaLabel}</dd></div>
+        </dl>
+        <p className="flip-back-method">{methodText}</p>
+      </div>
+    </div>
   </article>
 }
 
@@ -520,13 +815,23 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     }
     return tones
   }, [data.rows, data.detail, widget.badgeFields])
-  const columns = useMemo<ColumnDef<DataRow>[]>(() => [
-    { id: 'name', header: areaHeader, accessorFn: row => row.name },
-    ...(widget.fields ?? []).map(id => {
+  const columns = useMemo<ColumnDef<DataRow>[]>(() => {
+    const parseGroup = (label: string): { group: string; label: string } | undefined => {
+      const statusDot = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
+      if (statusDot) return { label: statusDot[1].trim(), group: statusDot[2].trim() }
+      const dot = label.match(/^(.+?)\s*·\s*(.+)$/)
+      if (dot) return { label: dot[1].trim(), group: dot[2].trim() }
+      const unitSuffix = label.match(/^(Open|Draft|Submit|Reject|Diolah|Total|Capaian|Persentase)\s+(Usaha|Individu|Keluarga)$/i)
+      if (unitSuffix) return { label: unitSuffix[1].trim(), group: unitSuffix[2].trim() }
+      return undefined
+    }
+    const leafDefs = (widget.fields ?? []).map(id => {
       const field = dataset.fields.find(item => item.id === id)
-      return {
+      const rawLabel = field?.label ?? id
+      const parsed = parseGroup(rawLabel)
+      const def: ColumnDef<DataRow> = {
         id,
-        header: field?.label ?? id,
+        header: parsed ? parsed.label : rawLabel,
         accessorFn: (row: DataRow) => row.values[id],
         cell: (context: { getValue: () => unknown; row: { original: DataRow } }) => {
           const val = context.getValue() as Value
@@ -590,9 +895,44 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           return formatted
         },
       }
-    }),
-    ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
-  ], [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones, report.baselineCondition])
+      return { def, rawLabel, group: parsed?.group }
+    })
+    const groupCounts = new Map<string, number>()
+    for (const item of leafDefs) {
+      if (item.group) groupCounts.set(item.group, (groupCounts.get(item.group) ?? 0) + 1)
+    }
+    const useGroups = [...groupCounts.values()].some(count => count >= 2)
+    const groupedFields: ColumnDef<DataRow>[] = []
+    if (useGroups) {
+      let currentGroup: string | undefined
+      let bucket: ColumnDef<DataRow>[] = []
+      const flush = () => {
+        if (!bucket.length) return
+        if (currentGroup && (groupCounts.get(currentGroup) ?? 0) >= 2) {
+          groupedFields.push({ id: `group:${currentGroup}`, header: currentGroup, columns: bucket })
+        } else {
+          groupedFields.push(...bucket)
+        }
+        bucket = []
+      }
+      for (const item of leafDefs) {
+        const g = item.group && (groupCounts.get(item.group) ?? 0) >= 2 ? item.group : undefined
+        if (g !== currentGroup) {
+          flush()
+          currentGroup = g
+        }
+        bucket.push(g ? item.def : { ...item.def, header: item.rawLabel })
+      }
+      flush()
+    } else {
+      for (const item of leafDefs) groupedFields.push({ ...item.def, header: item.rawLabel })
+    }
+    return [
+      { id: 'name', header: areaHeader, accessorFn: row => row.name },
+      ...groupedFields,
+      ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
+    ]
+  }, [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones, report.baselineCondition])
   const rows = useMemo(() => {
     const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)
@@ -699,9 +1039,19 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     </>}
     {error && <p className="empty-inline" role="alert">{error}</p>}
     <div className={people && !print ? 'table-scroll person-table-scroll' : 'table-scroll'} tabIndex={print ? undefined : 0} aria-label={`Tabel ${dataset.label}`} role={print ? undefined : 'region'}><table>
-      <thead>{table.getHeaderGroups().map(group => <tr key={group.id}>{group.headers.map(header => <th key={header.id} scope="col" aria-sort={sort?.field === header.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
-        {print ? flexRender(header.column.columnDef.header, header.getContext()) : <button onClick={() => toggle(header.id)}>{flexRender(header.column.columnDef.header, header.getContext())} {sort?.field === header.id ? sort.reverse ? <ArrowDown size={13} /> : <ArrowUp size={13} /> : <ChevronsUpDown size={13} />}</button>}
-      </th>)}</tr>)}</thead>
+      <thead>{(() => {
+        const headerGroups = table.getHeaderGroups()
+        return headerGroups.map((headerGroup, rowIndex) => <tr key={headerGroup.id}>{headerGroup.headers.map(header => {
+          if (headerGroups.length > 1 && rowIndex > 0 && header.column.depth === 0) return null
+          if (header.subHeaders.length > 0 && !header.isPlaceholder) {
+            return <th key={header.id} scope="colgroup" colSpan={header.colSpan} className="table-group-header">{flexRender(header.column.columnDef.header, header.getContext())}</th>
+          }
+          const spanRows = headerGroups.length > 1 && rowIndex === 0 && header.isPlaceholder ? headerGroups.length : undefined
+          return <th key={header.id} scope="col" rowSpan={spanRows} aria-sort={sort?.field === header.column.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
+            {print ? flexRender(header.column.columnDef.header, header.getContext()) : <button onClick={() => toggle(header.column.id)}>{flexRender(header.column.columnDef.header, header.getContext())} {sort?.field === header.column.id ? sort.reverse ? <ArrowDown size={13} /> : <ArrowUp size={13} /> : <ChevronsUpDown size={13} />}</button>}
+          </th>
+        })}</tr>)
+      })()}</thead>
       <tbody>{table.getRowModel().rows.map(row => {
         const villageRows = villages?.children.get(row.id)
         const open = expanded.has(row.id)
@@ -748,6 +1098,304 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
   </article>
 }
 
+const mapTiers = [
+  { id: 'sangat-baik', label: '≥ 95%', color: '#059669', min: 0.95 },
+  { id: 'tinggi', label: '85–94%', color: '#10b981', min: 0.85 },
+  { id: 'baik', label: '70–84%', color: '#06b6d4', min: 0.70 },
+  { id: 'sedang', label: '55–69%', color: '#f59e0b', min: 0.55 },
+  { id: 'perhatian', label: '40–54%', color: '#f97316', min: 0.40 },
+  { id: 'kritis', label: '< 40%', color: '#ef4444', min: 0 },
+  { id: 'kosong', label: 'Belum ada data', color: '#cbd5e1', min: -1 },
+] as const
+
+function classifyMapRatio(ratio: number | null) {
+  if (ratio == null || !Number.isFinite(ratio)) return mapTiers[6]
+  for (const tier of mapTiers) {
+    if (tier.min >= 0 && ratio >= tier.min) return tier
+  }
+  return mapTiers[5]
+}
+
+function SumbarMapWidget({ widget, dataset, report }: { widget: Widget; dataset: Dataset; report: Report }) {
+  const availableDatasets = useMemo(
+    () => report.definition.datasets.filter(ds => report.data[ds.id]?.rows?.length),
+    [report.definition.datasets, report.data],
+  )
+  const [activeDatasetId, setActiveDatasetId] = useState<string>(dataset.id)
+  const selectedDataset = availableDatasets.find(ds => ds.id === activeDatasetId) ?? dataset
+  const currentData = report.data[selectedDataset.id] ?? empty
+  const [selectedCode, setSelectedCode] = useState<string | null>(null)
+  const [hoveredCode, setHoveredCode] = useState<string | null>(null)
+
+  const computeRatioMap = (ds: Dataset, data: DatasetData) => {
+    const m = new Map<string, { name: string; actual: number; target: number | null; ratio: number | null }>()
+    const useWidgetFields = ds.id === dataset.id && Boolean(widget.field)
+    if (useWidgetFields) {
+      const fieldId = widget.field ?? ds.fields.find(f => f.unit === 'count' || f.unit === 'number')?.id ?? ''
+      const targetId = widget.target
+      const maxActual = !targetId ? Math.max(1, ...data.rows.map(r => Number(r.values[fieldId]) || 0)) : 1
+      for (const r of data.rows) {
+        const code = r.code.slice(0, 4)
+        const actual = Number(r.values[fieldId]) || 0
+        const target = targetId ? (Number(r.values[targetId]) || 0) : null
+        const ratio = target != null ? (target > 0 ? actual / target : null) : actual / maxActual
+        m.set(code, { name: r.name, actual, target, ratio })
+      }
+      return m
+    }
+    const rlMap = extractRlDistrictMetrics(ds, data, report.definition.summaryReport)
+    for (const [code, info] of rlMap.entries()) {
+      const ratio = info.target > 0 ? info.done / info.target : null
+      m.set(code, { name: info.name, actual: info.done, target: info.target, ratio })
+    }
+    return m
+  }
+
+  const rowMap = useMemo(
+    () => computeRatioMap(selectedDataset, currentData),
+    [selectedDataset, currentData, dataset.id, widget.field, widget.target, report.definition.summaryReport],
+  )
+
+  const allDatasetMaps = useMemo(
+    () => availableDatasets.map(ds => ({ dataset: ds, map: computeRatioMap(ds, report.data[ds.id] ?? empty) })),
+    [availableDatasets, report.data, dataset.id, widget.field, widget.target, report.definition.summaryReport],
+  )
+
+  const tierCounts = useMemo(() => {
+    const counts = new Map<string, number>(mapTiers.map(t => [t.id, 0]))
+    for (const d of SUMBAR_DISTRICTS) {
+      const info = rowMap.get(d.code)
+      const tier = classifyMapRatio(info ? info.ratio : null)
+      counts.set(tier.id, (counts.get(tier.id) ?? 0) + 1)
+    }
+    return counts
+  }, [rowMap])
+
+  const activeCode = hoveredCode ?? selectedCode
+  const activeDistrict = activeCode ? SUMBAR_DISTRICTS.find(d => d.code === activeCode) : null
+  const activeInfo = activeCode ? rowMap.get(activeCode) : null
+  const activeTier = classifyMapRatio(activeInfo ? activeInfo.ratio : null)
+
+  return <article className="panel chart map-panel">
+    <div className="chart-title">
+      <div>
+        <span className="metric-label">{selectedDataset.label} · 19 Kab/Kota</span>
+        <h3>{widget.title}</h3>
+        {widget.description && <p>{widget.description}</p>}
+      </div>
+      {availableDatasets.length > 1 && (
+        <div className="segmented map-dataset-tabs" role="tablist" aria-label="Pilih indikator peta">
+          {availableDatasets.map(ds => (
+            <button
+              key={ds.id}
+              type="button"
+              role="tab"
+              aria-selected={selectedDataset.id === ds.id}
+              className={selectedDataset.id === ds.id ? 'selected' : ''}
+              onClick={() => setActiveDatasetId(ds.id)}
+            >
+              {ds.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+    <div className="map-stage">
+      <svg viewBox={SUMBAR_MAP_VIEWBOX} className="map-svg" role="img" aria-label={`Peta ${widget.title}`}>
+        {SUMBAR_DISTRICTS.map(d => {
+          const info = rowMap.get(d.code)
+          const tier = classifyMapRatio(info ? info.ratio : null)
+          const isActive = activeCode === d.code
+          return <path
+            key={d.code}
+            d={d.d}
+            fill={tier.color}
+            fillOpacity={info ? 0.88 : 0.65}
+            fillRule="evenodd"
+            stroke={isActive ? '#0f172a' : '#ffffff'}
+            strokeWidth={isActive ? 2.4 : 1.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="map-polygon"
+            tabIndex={0}
+            aria-label={`${d.name}: ${info ? (info.ratio != null ? pct.format(info.ratio) : fmt.format(info.actual)) : 'Belum ada data'}`}
+            onMouseEnter={() => setHoveredCode(d.code)}
+            onMouseLeave={() => setHoveredCode(null)}
+            onFocus={() => setHoveredCode(d.code)}
+            onBlur={() => setHoveredCode(null)}
+            onClick={() => setSelectedCode(prev => prev === d.code ? null : d.code)}
+          />
+        })}
+      </svg>
+      <aside className="map-detail-card" aria-live="polite">
+        {activeDistrict ? <>
+          <div className="map-detail-head">
+            <div>
+              <span className="map-detail-code">Kode {activeDistrict.code}</span>
+              <h4>{activeInfo?.name ?? activeDistrict.name}</h4>
+            </div>
+            <span className="map-detail-badge" style={{ background: activeTier.color }}>
+              {activeInfo?.ratio != null ? pct.format(activeInfo.ratio) : '—'}
+            </span>
+          </div>
+          {allDatasetMaps.length > 1 ? (
+            <div className="map-multi-progress">
+              {allDatasetMaps.map(({ dataset: ds, map }) => {
+                const entry = map.get(activeDistrict.code)
+                const ratio = entry?.ratio ?? null
+                const tier = classifyMapRatio(ratio)
+                return <div key={ds.id} className="map-multi-item">
+                  <div className="map-multi-row">
+                    <span>{ds.label}</span>
+                    <strong>{ratio != null ? pct.format(ratio) : '—'}</strong>
+                  </div>
+                  <div className="progress-track" aria-hidden="true">
+                    <span className="chart-fill" style={{ background: tier.color, transform: `scaleX(${Math.max(0, Math.min(1, ratio ?? 0))})` }} />
+                  </div>
+                </div>
+              })}
+            </div>
+          ) : activeInfo ? <>
+            {activeInfo.ratio != null && <div className="progress-track" aria-hidden="true"><span className="chart-fill" style={{ background: activeTier.color, transform: `scaleX(${Math.max(0, Math.min(1, activeInfo.ratio))})` }} /></div>}
+            <dl className="map-detail-stats">
+              <div><dt>Capaian</dt><dd>{fmt.format(activeInfo.actual)}</dd></div>
+              {activeInfo.target != null && <div><dt>Target</dt><dd>{fmt.format(activeInfo.target)}</dd></div>}
+              {activeInfo.target != null && <div><dt>Sisa</dt><dd>{fmt.format(Math.max(0, activeInfo.target - activeInfo.actual))}</dd></div>}
+            </dl>
+          </> : <p className="muted-text">Wilayah ini belum memiliki data pada snapshot aktif.</p>}
+        </> : <p className="muted-text">Arahkan kursor atau klik salah satu kabupaten/kota pada peta untuk melihat progres RLU, RLK, dan RLAK.</p>}
+      </aside>
+    </div>
+    <div className="map-legend-bar" role="region" aria-label="Klasifikasi capaian">
+      <div className="map-scale" title="Skala capaian: < 40%, 40–54%, 55–69%, 70–84%, 85–94%, ≥ 95%">
+        <span className="map-scale-label">0%</span>
+        <div className="map-scale-track" aria-hidden="true">
+          {mapTiers.slice(0, 6).reverse().map(t => (
+            <span key={t.id} style={{ background: t.color }} title={t.label} />
+          ))}
+        </div>
+        <span className="map-scale-label">95%+</span>
+      </div>
+      <div className="map-legend-active" role="list">
+        {mapTiers.filter(t => (tierCounts.get(t.id) ?? 0) > 0).map(t => {
+          const count = tierCounts.get(t.id) ?? 0
+          return <span key={t.id} className="map-legend-pill" role="listitem">
+            <i style={{ background: t.color }} aria-hidden="true" />
+            <span>{t.label}</span>
+            <b>{count}</b>
+          </span>
+        })}
+      </div>
+    </div>
+  </article>
+}
+
+function VelocityTrend({ widget, dataset, report }: { widget: Widget; dataset: Dataset; report: Report }) {
+  const fieldId = widget.field ?? dataset.fields.find(f => f.unit === 'count' || f.unit === 'number')?.id ?? ''
+  const field = dataset.fields.find(f => f.id === fieldId)
+  const targetFieldId = widget.target
+  const currentData = report.data[dataset.id] ?? empty
+  const prevData = report.baseline?.[dataset.id]
+
+  const points = (report.trendHistory ?? [])
+    .map(pt => ({
+      date: pt.date,
+      time: pt.time,
+      value: pt.datasets[dataset.id]?.[fieldId] ?? 0,
+      target: targetFieldId ? (pt.datasets[dataset.id]?.[targetFieldId] ?? 0) : undefined,
+    }))
+    .filter((_, idx, arr) => arr.length > 0 && idx >= 0)
+
+  const latest = points[points.length - 1] ?? {
+    date: report.condition.date,
+    time: report.condition.time,
+    value: currentData.reported?.[fieldId] ?? currentData.rows.reduce((s, r) => s + (Number(r.values[fieldId]) || 0), 0),
+    target: targetFieldId ? (currentData.reported?.[targetFieldId] ?? currentData.rows.reduce((s, r) => s + (Number(r.values[targetFieldId]) || 0), 0)) : undefined,
+  }
+  const first = points[0] ?? latest
+  const spanDays = Math.max(1, Math.round((Date.parse(`${latest.date}T00:00:00Z`) - Date.parse(`${first.date}T00:00:00Z`)) / 86_400_000))
+  const velocity = points.length >= 2 ? (latest.value - first.value) / spanDays : null
+  const remaining = latest.target != null ? Math.max(0, latest.target - latest.value) : null
+  const etaDays = velocity != null && velocity > 0 && remaining != null ? Math.ceil(remaining / velocity) : null
+  const etaDate = etaDays != null ? (() => {
+    const d = new Date(`${latest.date}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + etaDays)
+    return conditionDate(d.toISOString().slice(0, 10))
+  })() : null
+
+  const prevPoint = points.length >= 2 ? points[points.length - 2] : null
+  const dailyDelta = prevPoint ? latest.value - prevPoint.value : null
+
+  // Top 3 regions by daily delta (if baseline exists) or by current value
+  const topRegions = useMemo(() => {
+    const prevMap = new Map((prevData?.rows ?? []).map(r => [r.code, Number(r.values[fieldId]) || 0]))
+    return currentData.rows
+      .map(r => {
+        const cur = Number(r.values[fieldId]) || 0
+        const prev = prevMap.get(r.code)
+        const diff = prev != null ? cur - prev : null
+        return { code: r.code, name: r.name, cur, diff }
+      })
+      .sort((a, b) => (b.diff ?? b.cur) - (a.diff ?? a.cur))
+      .slice(0, 3)
+  }, [currentData.rows, prevData?.rows, fieldId])
+
+  const vals = points.length ? points.map(p => p.value) : [latest.value]
+  const minVal = Math.min(...vals)
+  const maxVal = Math.max(...vals)
+  const range = Math.max(1, maxVal - minVal)
+  const svgW = 360, svgH = 72, padX = 10, padY = 10
+  const coords = (points.length >= 2 ? points : [latest, latest]).map((p, i, arr) => {
+    const x = padX + (i / Math.max(1, arr.length - 1)) * (svgW - padX * 2)
+    const y = svgH - padY - ((p.value - minVal) / range) * (svgH - padY * 2)
+    return { x, y, date: p.date, value: p.value }
+  })
+  const polyline = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+  const area = `${padX},${svgH - padY} ${polyline} ${(svgW - padX)},${svgH - padY}`
+
+  return <article className="panel chart velocity-panel">
+    <div className="chart-title">
+      <div>
+        <span className="metric-label">{dataset.label} · {points.length || 1} hari</span>
+        <h3>{widget.title}</h3>
+        {widget.description && <p>{widget.description}</p>}
+      </div>
+    </div>
+    <div className="velocity-stats">
+      <div className="velocity-stat">
+        <span>Laju rata-rata</span>
+        <strong>{velocity != null ? `${velocity >= 0 ? '+' : ''}${deltaFmt.format(velocity)} / hari` : 'Hari ke-1'}</strong>
+        <small>{velocity != null ? `Rentang ${spanDays} hari` : 'Butuh snapshot H+1'}</small>
+      </div>
+      <div className="velocity-stat">
+        <span>{etaDays != null ? 'Estimasi selesai' : 'Sisa beban'}</span>
+        <strong>{etaDays != null ? `~${fmt.format(etaDays)} hari` : remaining != null ? fmt.format(remaining) : fmt.format(latest.value)}</strong>
+        <small>{etaDate ? `Target ${etaDate}` : remaining != null ? `${field?.label ?? 'Capaian'} tersisa` : (field?.label ?? 'Total saat ini')}</small>
+      </div>
+      <div className="velocity-stat">
+        <span>Perubahan harian</span>
+        <strong>{dailyDelta != null ? `${dailyDelta >= 0 ? '+' : ''}${fmt.format(dailyDelta)}` : '—'}</strong>
+        <small>{prevPoint ? `vs ${conditionDate(prevPoint.date)}` : 'Baseline belum ada'}</small>
+      </div>
+    </div>
+    <div className="velocity-chart">
+      <svg viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label={`Grafik tren ${widget.title}`}>
+        <polygon points={area} fill="var(--brand)" fillOpacity="0.08" />
+        <polyline fill="none" stroke="var(--brand)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={polyline} />
+        {coords.map((c, idx) => <circle key={idx} cx={c.x} cy={c.y} r={idx === coords.length - 1 ? 3.8 : 2.5} fill="var(--paper)" stroke="var(--brand)" strokeWidth="2" />)}
+      </svg>
+      <div className="velocity-axis">
+        <span>{conditionDate(first.date)}</span>
+        <span>{fmt.format(latest.value)} {field?.label ?? ''}</span>
+      </div>
+    </div>
+    {topRegions.length > 0 && <div className="velocity-leaders">
+      <span className="velocity-leaders-title">{prevData ? 'Pertumbuhan tertinggi hari ini' : 'Capaian tertinggi saat ini'}</span>
+      <ul>{topRegions.map(r => <li key={r.code}><span>{r.name}</span><b>{r.diff != null ? `${r.diff >= 0 ? '+' : ''}${fmt.format(r.diff)} (${fmt.format(r.cur)})` : fmt.format(r.cur)}</b></li>)}</ul>
+    </div>}
+  </article>
+}
+
 export type LayoutControls = {
   before: (widget: Widget) => ReactNode;
   drop: (widget: Widget) => Pick<React.HTMLAttributes<HTMLDivElement>, 'onDragOver' | 'onDragLeave' | 'onDrop'> & { 'data-drop'?: boolean };
@@ -783,6 +1431,8 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
     if (item.type === 'schedule') return <article className="panel resource"><span className="metric-icon"><CalendarDays size={19} /></span><h3>{resolve(item.title)}</h3><p className="text-card-body">{resolve(item.description) || definition.period}</p>{report.collection?.length ? <Collection reports={report.collection} print={print} /> : null}</article>
     if (item.type === 'link' && item.url) return <article className="panel resource"><span className="metric-icon"><ExternalLink size={19} /></span><h3>{resolve(item.title)}</h3><p className="text-card-body">{resolve(item.description)}</p>{print ? <p>{item.url}</p> : <a href={item.url} target="_blank" rel="noopener noreferrer">Buka tautan <ArrowUpRight size={15} /><span className="sr-only"> (tab baru)</span></a>}</article>
     if (!dataset) return null
+    if (item.type === 'map') return <SumbarMapWidget widget={item} dataset={dataset} report={report} />
+    if (item.type === 'velocity') return <VelocityTrend widget={item} dataset={dataset} report={report} />
     if (item.type === 'progress' || item.type === 'kpi') return <Metric widget={item} dataset={dataset} report={report} print={print} />
     if (item.type === 'bars') return <Bars widget={{ ...item, description: resolve(item.description) }} dataset={dataset} report={report} print={print} />
     if (item.type === 'donut') return <Donut widget={{ ...item, description: resolve(item.description) }} dataset={dataset} report={report} print={print} />
@@ -807,10 +1457,11 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
   if (layout) return <div className={`dashboard-content design-canvas theme-${definition.theme}`}>
     {grouped(definition.widgets)}{layout.end}
   </div>
+  const hasTable = definition.widgets.some(item => item.type === 'table')
   const groups: { kind: 'metric' | 'table' | 'other'; items: Widget[] }[] = []
   for (const item of definition.widgets) {
     const topCard = metricTypes.has(item.type) || ((item.type === 'text' || item.type === 'day_counter') && item.width !== 'full')
-    const kind = item.type === 'table' && (print || item.width === 'full') ? 'table' :
+    const kind = ((item.type === 'table' && (print || item.width === 'full')) || (!print && hasTable && item.type === 'velocity')) ? 'table' :
       topCard && groups.every(group => group.kind === 'metric') ? 'metric' : 'other'
     const last = groups.at(-1)
     if (last?.kind === kind) last.items.push(item)
@@ -833,7 +1484,7 @@ export function DashboardWidgets({ report, sorts = {}, onSort, print = false, la
         const summary = dataset?.grain === 'person' && data && selected.progressGroup ? summarizeProgress(dataset, data, selected.progressGroup) : null
         return <section className="section" key={key}>
           {summary && data ? <SummaryNumbers total={data.rows.length} entity={entity} summary={summary} /> : <div className="section-heading"><h2>Rincian {entity}</h2></div>}
-          {group.items.length > 1 && <div className="segmented" aria-label="Pilih tabel">{group.items.map(item => <button key={item.id} aria-pressed={selected.id === item.id} className={selected.id === item.id ? 'selected' : ''} onClick={() => setActive(current => ({ ...current, [key]: item.id }))}>{group.items.filter(other => other.dataset === item.dataset).length > 1 ? item.title : definition.datasets.find(dataset => dataset.id === item.dataset)?.label ?? item.title}</button>)}</div>}
+          {group.items.length > 1 && <div className="segmented" aria-label="Pilih tampilan rincian">{group.items.map(item => <button key={item.id} aria-pressed={selected.id === item.id} className={selected.id === item.id ? 'selected' : ''} onClick={() => setActive(current => ({ ...current, [key]: item.id }))}>{item.type === 'velocity' ? item.title : group.items.filter(other => other.dataset === item.dataset && other.type === 'table').length > 1 ? item.title : item.type === 'table' && group.items.some(other => other.type === 'velocity') ? item.title : definition.datasets.find(dataset => dataset.id === item.dataset)?.label ?? item.title}</button>)}</div>}
           {widget(selected)}
         </section>
       }

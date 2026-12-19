@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { MongoClient, type ClientSession, type Collection, type Db } from 'mongodb'
 import { Pool, type PoolClient } from 'pg'
 import { mongoObjects, type Objects } from './objects'
@@ -169,7 +170,90 @@ class PostgresStore implements Store {
   }
 }
 
+async function callAppsScript<T = Record<string, unknown>>(url: string, token: string | undefined, payload: Record<string, unknown>): Promise<T> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(token ? { ...payload, token } : payload),
+    redirect: 'follow',
+  })
+  if (!response.ok) throw new Error(`Apps Script HTTP ${response.status}`)
+  const data = await response.json() as T & { ok?: boolean; error?: string }
+  if (!data?.ok) throw new Error(data?.error || 'Apps Script error')
+  return data
+}
+
+function encodeRecordValue(value: unknown): string {
+  const raw = JSON.stringify(value)
+  if (raw.length < 1024) return raw
+  return 'gz:' + gzipSync(Buffer.from(raw, 'utf8')).toString('base64')
+}
+
+function decodeRecordValue(raw: string): unknown {
+  if (raw.startsWith('gz:')) {
+    return JSON.parse(gunzipSync(Buffer.from(raw.slice(3), 'base64')).toString('utf8'))
+  }
+  return JSON.parse(raw)
+}
+
+function appsScriptObjects(url: string, token: string | undefined): Objects {
+  return {
+    async put(key, data) {
+      await callAppsScript(url, token, { action: 'putObject', key, dataB64: Buffer.from(data).toString('base64') })
+    },
+    async get(key) {
+      const res = await callAppsScript<{ dataB64: string }>(url, token, { action: 'getObject', key })
+      return new Uint8Array(Buffer.from(res.dataB64, 'base64'))
+    },
+    async remove(key) {
+      await callAppsScript(url, token, { action: 'removeObject', key })
+    },
+  }
+}
+
+class AppsScriptStore implements Store {
+  readonly objects?: Objects
+  private cache: { revision: string; entries: [string, unknown][] } | null = null
+  constructor(private readonly url: string, private readonly token: string | undefined, serverless: boolean) {
+    if (serverless && !process.env.S3_BUCKET) this.objects = appsScriptObjects(url, token)
+  }
+  private async records(forceFresh = false) {
+    if (!forceFresh && this.cache) {
+      const rev = await callAppsScript<{ revision: string }>(this.url, this.token, { action: 'revision' })
+      if (String(rev.revision) === this.cache.revision) return new Records(new Map(this.cache.entries))
+    }
+    const res = await callAppsScript<{ revision: string; entries: [string, string][] }>(this.url, this.token, { action: 'readAll' })
+    const entries: [string, unknown][] = res.entries
+      .filter(([key]) => key !== '_serialization')
+      .map(([key, raw]) => [key, decodeRecordValue(raw)])
+    this.cache = { revision: String(res.revision), entries }
+    return new Records(new Map(entries))
+  }
+  async read<T>(action: (records: Records) => T) {
+    return action(await this.records())
+  }
+  async write<T>(action: (records: Records) => T) {
+    const records = await this.records(true)
+    const result = action(records)
+    if (records.changed.size === 0) return result
+    const changes = [...records.changed.entries()].map(([key, value]) => ({
+      key,
+      value: value === undefined ? null : encodeRecordValue(value),
+    }))
+    const res = await callAppsScript<{ revision: string }>(this.url, this.token, { action: 'writeBatch', changes })
+    const nextMap = new Map(this.cache?.entries ?? [])
+    for (const [key, value] of records.changed) {
+      if (value === undefined) nextMap.delete(key)
+      else nextMap.set(key, value)
+    }
+    this.cache = { revision: String(res.revision), entries: [...nextMap.entries()] }
+    return result
+  }
+}
+
 export async function openStore({ serverless = false } = {}): Promise<Store> {
+  const gasUrl = process.env.APPSCRIPT_STORE_URL
+  if (gasUrl) return new AppsScriptStore(gasUrl, process.env.APPSCRIPT_STORE_TOKEN, serverless)
   const pgUri = process.env.DATABASE_URL || process.env.POSTGRES_URL
   if (pgUri) {
     const pool = new Pool({

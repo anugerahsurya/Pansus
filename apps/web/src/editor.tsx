@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, BarChart3, CalendarClock, Check, FileText, GripVertical, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BarChart3, CalendarClock, Check, ExternalLink, FileText, GripVertical, Map as MapIcon, PanelTop, Pencil, Plus, Redo2, Save, Table2, Target, Trash2, TrendingUp, Undo2, X } from 'lucide-react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
 import { activeFields, dashboardThemes, heroArts, observationGrains, observationLabels, widgetWidths, type CardAggregation, type CardFilterOp, type Definition, type Field, type Rule, type Widget } from '../../../packages/contracts/index'
 import { isNumericUnit } from '../../../packages/contracts/fields'
@@ -36,6 +36,7 @@ const heroArtLabels: Record<(typeof heroArts)[number], string> = {
 }
 const primaryWidgets = [
   { type: 'table', icon: Table2 }, { type: 'bars', icon: BarChart3 },
+  { type: 'map', icon: MapIcon }, { type: 'velocity', icon: TrendingUp },
   { type: 'progress', icon: Target }, { type: 'kpi', icon: PanelTop },
   { type: 'day_counter', icon: CalendarClock }, { type: 'text', icon: FileText },
 ] as const
@@ -94,13 +95,27 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
   const updateRef = useRef(onUpdate)
   updateRef.current = onUpdate
 
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const ch = new BroadcastChannel(`pansus-live-preview:${detail.id}`)
+    ch.postMessage({ type: 'draft', definition: draft })
+    ch.onmessage = event => {
+      if (event.data?.type === 'ping') ch.postMessage({ type: 'draft', definition: draft })
+    }
+    return () => ch.close()
+  }, [detail.id, draft])
+
   const save = useCallback(async () => {
     if (!dirty || conflict || inFlight.current) return
     inFlight.current = true
     setBusy(true); setError('')
     try {
-      const result = await api<{ draftRevision: number; definition: Definition }>(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition: draft, expectedRevision: revision })
-      setManualSave(false); setSaved(JSON.stringify(draft)); setRevision(result.draftRevision); updateRef.current()
+      const normalizedDraft: Definition = {
+        ...draft,
+        widgets: draft.widgets.map(w => ({ ...w, id: w.id.replace(/-/g, '_') })),
+      }
+      const result = await api<{ draftRevision: number; definition: Definition }>(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition: normalizedDraft, expectedRevision: revision })
+      setManualSave(false); setDraft(normalizedDraft); setSaved(JSON.stringify(normalizedDraft)); setRevision(result.draftRevision); updateRef.current()
     } catch (failure) {
       const revisionChanged = failure instanceof ApiError && failure.code === 'REVISION_CONFLICT'
       setConflict(revisionChanged)
@@ -302,6 +317,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
     <div className="design-split">
     <section className="panel studio-panel design-editor">
     <div className="page-heading compact-heading"><div><h2>Editor dashboard</h2><p role="status">{status}</p></div><div className="actions">
+      <button type="button" className="button subtle" onClick={() => window.open(`/studio/${detail.id}/live-preview`, `pansus-preview-${detail.id}`, 'width=1280,height=860')} title="Buka pratinjau langsung di jendela baru (cocok untuk monitor kedua)"><ExternalLink size={15} aria-hidden="true" /> Jendela Baru</button>
       <button type="button" className="icon-button" aria-label="Batalkan perubahan terakhir" disabled={!past.length} onClick={undo}><Undo2 size={18} /></button><button type="button" className="icon-button" aria-label="Ulangi perubahan terakhir" disabled={!future.length} onClick={redo}><Redo2 size={18} /></button>
       <button type="button" className="button primary" disabled={!dirty || busy || conflict} onClick={save}><Save size={16} /> Simpan draf</button></div></div>
     {error && <Alert>{error}{conflict && <button type="button" className="text-button" onClick={() => {
@@ -328,6 +344,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
       <label>Deskripsi<textarea value={draft.description} maxLength={300} onChange={event => change({ ...draft, description: event.target.value })} /></label>
       <label>Satker<input value={draft.satker} maxLength={100} onChange={event => change({ ...draft, satker: event.target.value })} /></label>
       <label>Periode<input value={draft.period} maxLength={60} onChange={event => change({ ...draft, period: event.target.value })} /></label>
+      <label>Acuan delta mulai tanggal (opsional)<input type="date" value={draft.baselineFrom ?? ''} onChange={event => change({ ...draft, baselineFrom: event.target.value || undefined })} /><small>Kosongkan untuk memakai seluruh riwayat, atau isi tanggal hari ini agar delta hanya membandingkan data mulai tanggal tersebut.</small></label>
       <fieldset className="theme-picker">
         <legend>Preset tampilan</legend>
         <div className="theme-options">{dashboardThemes.map(theme => <label className="theme-option" key={theme}>
@@ -342,6 +359,52 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
           <input type="radio" name="dashboard-hero-art" value={art} checked={(draft.heroArt ?? 'geometric') === art} onChange={() => change({ ...draft, heroArt: art })} />
           <span className="theme-option-label">{heroArtLabels[art]}{(draft.heroArt ?? 'geometric') === art && <Check size={15} aria-hidden="true" />}</span>
         </label>)}</div>
+      </fieldset>
+      <fieldset className="theme-picker form-stack">
+        <legend>Ringkasan PNG &amp; Target Pendataan</legend>
+        <label>Mode ringkasan PNG
+          <Select
+            value={draft.summaryReport?.mode ?? 'default'}
+            options={[
+              { value: 'default', label: 'Ringkasan standar (kartu & distribusi)' },
+              { value: 'rl_table', label: 'Tabel 1 ringkas (Target, Open, Draft, Selain Open & Draft, % Progres)' },
+            ]}
+            onChange={value => change({
+              ...draft,
+              summaryReport: {
+                ...draft.summaryReport,
+                mode: value as 'default' | 'rl_table',
+              },
+            })}
+          />
+        </label>
+        {draft.summaryReport?.mode === 'rl_table' && <>
+          <div className="grid-two">
+            <label>Tanggal awal pendataan
+              <input type="date" value={draft.summaryReport?.startDate ?? ''} onChange={event => change({
+                ...draft,
+                summaryReport: { ...draft.summaryReport, mode: 'rl_table', startDate: event.target.value || undefined },
+              })} />
+            </label>
+            <label>Tanggal akhir pendataan
+              <input type="date" value={draft.summaryReport?.endDate ?? ''} onChange={event => change({
+                ...draft,
+                summaryReport: { ...draft.summaryReport, mode: 'rl_table', endDate: event.target.value || undefined },
+              })} />
+            </label>
+          </div>
+          {draft.summaryReport?.startDate && draft.summaryReport?.endDate && draft.summaryReport.endDate >= draft.summaryReport.startDate && (() => {
+            const days = Math.round((Date.parse(`${draft.summaryReport.endDate}T00:00:00Z`) - Date.parse(`${draft.summaryReport.startDate}T00:00:00Z`)) / 86_400_000) + 1
+            const dailyPct = (100 / Math.max(1, days)).toFixed(2).replace('.', ',')
+            return <small>Durasi pendataan: <strong>{days} hari</strong> · Target capaian harian rata-rata: <strong>{dailyPct}%/hari</strong></small>
+          })()}
+          <label>Teks footer kiri PNG (opsional)
+            <input value={draft.summaryReport?.footerLeft ?? ''} maxLength={100} placeholder="Tim IT BPS Provinsi Sumatera Barat" onChange={event => change({
+              ...draft,
+              summaryReport: { ...draft.summaryReport, mode: 'rl_table', footerLeft: event.target.value || undefined },
+            })} />
+          </label>
+        </>}
       </fieldset>
     </section>}
     {section === 'fields' && <section className="form-stack" aria-label="Kolom data">
@@ -374,7 +437,7 @@ export function Editor({ detail, onUpdate, onPendingChange, active }: { detail: 
           <button type="button" className="button" disabled={dataset.fields.length >= 50} onClick={addField}><Plus size={16} /> {dataset.join ? 'Tambah kolom rumus' : 'Tambah kolom'}</button>
         </div>
       </div>
-      {detail.template === 'pes' && dataset.id === 'sls' && <label className="check"><input type="checkbox" checked={dataset.publicDetail ?? false} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, publicDetail: event.target.checked } : item) })} /> Izinkan pembaca membuka rincian kecamatan, desa, dan SLS</label>}
+      {((detail.template === 'pes' && dataset.id === 'sls') || (dataset.grain === 'district' && dataset.groupBy?.enabled)) && <label className="check"><input type="checkbox" checked={dataset.publicDetail ?? false} onChange={event => change({ ...draft, datasets: draft.datasets.map(item => item.id === dataset.id ? { ...item, publicDetail: event.target.checked } : item) })} /> Izinkan pembaca membuka rincian dropdown (Kab/Kota → Sub-SLS)</label>}
       {dataset.fields.map(field => <FieldEditor key={`${dataset.id}:${field.id}`} field={field} allFields={dataset.fields} dashboard={detail.id} dataset={dataset.id} focus={newField === field.id} removable={dataset.fields.length > 1} configurable={detail.template === 'custom'} fixed={field.derived || detail.template !== 'custom' && !field.id.startsWith('field_')} onChange={next => updateFields(dataset.fields.map(value => value.id === field.id ? next : value))} onRemove={() => {
         const used = draft.widgets.some(widget => widget.dataset === dataset.id && [widget.field, widget.target, widget.progressGroup?.field, widget.progressGroup?.target, ...(widget.fields ?? []), ...Object.keys(widget.provinceFooter?.rules ?? {}), ...Object.values(widget.provinceFooter?.rules ?? {}).flatMap(rule => [rule.numerator, rule.denominator])].includes(field.id)) || dataset.fields.some(item => item.formula?.toLowerCase().match(/[a-z][a-z0-9_]*/g)?.includes(field.id))
         if (used) { setError('Lepaskan kolom ini dari komponen atau rumus sebelum menghapusnya.'); return }

@@ -152,6 +152,20 @@ export class ControllerRoutes {
     const input = payload(z.object({ template: z.enum(templateIds), title: z.string().trim().min(3).max(100).optional() }), body)
     return this.app.create(credentials(req), input.template, input.title)
   }
+  @Post('admin/dashboards/rlu-sumbar') createRluSumbar(@Req() req: Request, @Body() body: unknown) {
+    const input = payload(z.object({ title: z.string().trim().min(3).max(100).optional() }), body ?? {})
+    return this.app.createRluSumbar(credentials(req), input.title)
+  }
+  @Post('admin/dashboards/:id/direct-ingest') directIngest(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    const input = payload(z.object({
+      sourceType: z.enum(['fasih_rlu_superset', 'json_rows']).default('fasih_rlu_superset'),
+      datasetId: idSchema.optional(),
+      date: z.string().optional(),
+      time: z.string().optional(),
+      payload: z.unknown(),
+    }), body)
+    return this.app.directIngest(credentials(req), id, input)
+  }
   @Get('admin/dashboards/:id') detail(@Req() req: Request, @Param('id') id: string) { return this.app.detail(credentials(req), id) }
   @Patch('admin/dashboards/:id/trash') trash(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     const input = payload(z.object({ trashed: z.boolean(), expectedRevision: revision }), body)

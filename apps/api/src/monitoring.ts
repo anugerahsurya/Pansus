@@ -53,6 +53,88 @@ function safeDefinition(input: unknown) {
 function wibToday() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta' }).format(new Date())
 }
+function wibTimeNow() {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
+}
+
+const sumbarKabNames: Record<string, string> = {
+  '1301': 'Kepulauan Mentawai', '1302': 'Pesisir Selatan', '1303': 'Solok', '1304': 'Sijunjung',
+  '1305': 'Tanah Datar', '1306': 'Padang Pariaman', '1307': 'Agam', '1308': 'Lima Puluh Kota',
+  '1309': 'Pasaman', '1310': 'Solok Selatan', '1311': 'Dharmasraya', '1312': 'Pasaman Barat',
+  '1371': 'Kota Padang', '1372': 'Kota Solok', '1373': 'Kota Sawahlunto', '1374': 'Kota Padang Panjang',
+  '1375': 'Kota Bukittinggi', '1376': 'Kota Payakumbuh', '1377': 'Kota Pariaman',
+}
+
+function parseRluNumber(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') {
+    const cleaned = Number(value.replace(/[^\d.-]/g, ''))
+    if (Number.isFinite(cleaned)) return cleaned
+  }
+  return 0
+}
+
+function normalizeFasihRluPayload(payload: unknown) {
+  const root = payload && typeof payload === 'object' ? payload as Record<string, unknown> : undefined
+  const rawList = Array.isArray(payload)
+    ? payload
+    : Array.isArray(root?.result) && root.result[0] && typeof root.result[0] === 'object' && Array.isArray((root.result[0] as Record<string, unknown>).data)
+      ? (root.result[0] as Record<string, unknown>).data as unknown[]
+      : Array.isArray(root?.data)
+        ? root.data
+        : Array.isArray(root?.rows)
+          ? root.rows
+          : null
+  if (!rawList || !rawList.length) fail(422, 'INVALID_RLU_PAYLOAD', 'Payload RLU kosong atau format Superset tidak dikenali.')
+
+  const rows = rawList.flatMap(item => {
+    if (!item || typeof item !== 'object') return []
+    const rec = item as Record<string, unknown>
+    const kabRaw = String(rec.KABUPATEN ?? rec.kabupaten ?? rec.name ?? rec.wilayah ?? '').trim()
+    const codeMatch = kabRaw.match(/\b(13\d{2})\b/) ?? String(rec.code ?? '').match(/\b(13\d{2})\b/)
+    const code = codeMatch?.[1] ?? kabRaw.slice(0, 12)
+    if (!code) return []
+    const strippedName = kabRaw.replace(/^13\d{2}\s*[-–]\s*/u, '').trim()
+    const name = sumbarKabNames[code] ?? (strippedName || code)
+    const assignment = parseRluNumber(rec.Assignment ?? rec.assignment)
+    const open = parseRluNumber(rec.Open ?? rec.open)
+    const draft = parseRluNumber(rec.Draft ?? rec.draft)
+    const reject = parseRluNumber(rec.Reject ?? rec.reject)
+    const diolah = parseRluNumber(rec.DIOLAH ?? rec.diolah)
+    const submit = parseRluNumber(rec.Submit ?? rec.submit)
+    const approve = parseRluNumber(rec.Approve ?? rec.approve)
+    const complete = parseRluNumber(rec.Complete ?? rec.complete)
+    const edit = parseRluNumber(rec.Edit ?? rec.edit)
+    const revoke = parseRluNumber(rec.Revoke ?? rec.revoke)
+    const progress = assignment > 0 ? diolah / assignment : 0
+    return [{
+      code,
+      name,
+      values: { assignment, open, draft, reject, diolah, submit, approve, complete, edit, revoke, progress },
+    }]
+  })
+
+  if (!rows.length) fail(422, 'INVALID_RLU_PAYLOAD', 'Tidak ada baris kabupaten/kota yang valid pada payload RLU.')
+  const sum = (key: string) => rows.reduce((total, row) => total + (Number(row.values[key as keyof typeof row.values]) || 0), 0)
+  const totalAssignment = sum('assignment')
+  const totalDiolah = sum('diolah')
+  return {
+    rows,
+    reported: {
+      assignment: totalAssignment,
+      open: sum('open'),
+      draft: sum('draft'),
+      reject: sum('reject'),
+      diolah: totalDiolah,
+      submit: sum('submit'),
+      approve: sum('approve'),
+      complete: sum('complete'),
+      edit: sum('edit'),
+      revoke: sum('revoke'),
+      progress: totalAssignment > 0 ? totalDiolah / totalAssignment : 0,
+    },
+  }
+}
 function diffDays(fromDate: string, toDate: string) {
   const a = Date.parse(`${fromDate}T00:00:00Z`), b = Date.parse(`${toDate}T00:00:00Z`)
   return Number.isFinite(a) && Number.isFinite(b) ? Math.floor((b - a) / 86_400_000) : 0
@@ -357,7 +439,7 @@ export class Monitoring {
     }
     const snapshot = inflateSnapshot(rawSnapshot)
     const previous = previousDay(snapshot.date)
-    const isEarlier = (item: Snapshot) => item.id !== snapshot.id && item.demo === snapshot.demo && (byCondition(item, snapshot) < 0 || (byCondition(item, snapshot) === 0 && item.revision < snapshot.revision))
+    const isEarlier = (item: Snapshot) => item.id !== snapshot.id && item.demo === snapshot.demo && (!definition.baselineFrom || item.date >= definition.baselineFrom) && (byCondition(item, snapshot) < 0 || (byCondition(item, snapshot) === 0 && item.revision < snapshot.revision))
     const sortDesc = (items: Snapshot[]) => [...items].sort((a, b) => byCondition(b, a) || b.revision - a.revision)
     const pickFrom = (items: Snapshot[], allowSameDay: boolean): Snapshot | undefined => {
       const sorted = sortDesc(items.filter(isEarlier))
@@ -397,6 +479,32 @@ export class Monitoring {
       if (single[dataset.id]) baselineData[dataset.id] = single[dataset.id]
     }
     const hasBaseline = Object.keys(baselineData).length > 0
+    const trendSnapshots = [...allSnapshots]
+      .filter(item => item.demo === snapshot.demo && (!definition.baselineFrom || item.date >= definition.baselineFrom) && byCondition(item, snapshot) <= 0)
+      .sort((a, b) => byCondition(a, b) || a.revision - b.revision)
+    const byDate = new Map<string, Snapshot>()
+    for (const item of trendSnapshots) byDate.set(item.date, item)
+    const trendHistory = [...byDate.values()].slice(-14).map(item => {
+      const hydrated = item.id === snapshot.id ? snapshot : inflateSnapshot(item)
+      const dataMap = snapshotData(definition, hydrated, !!release)
+      const datasets: Record<string, Record<string, number>> = {}
+      for (const ds of definition.datasets) {
+        const dsData = dataMap[ds.id]
+        if (!dsData) continue
+        const totals: Record<string, number> = {}
+        for (const field of ds.fields) {
+          if (field.unit !== 'count' && field.unit !== 'number') continue
+          const reportedVal = dsData.reported?.[field.id]
+          if (typeof reportedVal === 'number' && Number.isFinite(reportedVal)) {
+            totals[field.id] = reportedVal
+          } else {
+            totals[field.id] = dsData.rows.reduce((sum, r) => sum + (typeof r.values[field.id] === 'number' ? Number(r.values[field.id]) : 0), 0)
+          }
+        }
+        datasets[ds.id] = totals
+      }
+      return { date: hydrated.date, time: hydrated.time, datasets }
+    })
     return {
       id: dashboard.id, slug: dashboard.slug, template: dashboard.template, demo: snapshot.demo,
       definition: release ? publicDefinition(definition) : definition, condition: { date: snapshot.date, time: snapshot.time },
@@ -405,6 +513,7 @@ export class Monitoring {
       collection: definition.widgets.some(widget => widget.type === 'schedule') ? snapshot.collection : undefined,
       baselineReason: hasBaseline ? null : baseline ? 'Definisi atau sumber H−1 berbeda.' : 'Kondisi H−1 belum tersedia.',
       currentRelease: release?.id ?? '', history: history.map(({ id, date, time, createdAt, version }) => ({ id, date, time, createdAt, version })),
+      trendHistory,
       activityStatus: dashboard.activityStatus, closedAt: dashboard.closedAt,
     }
   }
@@ -563,6 +672,111 @@ export class Monitoring {
       putDashboard(db, dashboard)
       audit(db, user.id, 'create', dashboard)
       return { id: dashboard.id }
+    })
+  }
+  async createRluSumbar(credentials: Credentials, title?: string) {
+    return this.store.write(db => {
+      const user = this.requireUser(db, credentials)
+      if (!permissions(db, user).dashboards) fail(403, 'FORBIDDEN', 'Anda tidak punya izin membuat dashboard.')
+      const dashboard = this.newDashboard('custom', user.tenant, user.id, false, title?.trim() || 'Progres Rekonsiliasi Lapangan Usaha (RLU) Sumbar')
+      const rluDataset: Dataset = {
+        id: 'rlu',
+        label: 'Rekap RLU Sumbar',
+        grain: 'district',
+        fields: [
+          { id: 'assignment', label: 'Assignment', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'open', label: 'Open', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'draft', label: 'Draft', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'reject', label: 'Rejected', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'diolah', label: 'Diolah', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'submit', label: 'Submit', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'approve', label: 'Approve', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'complete', label: 'Complete', unit: 'count', aliases: [], nullable: false, public: true, enabled: true },
+          { id: 'edit', label: 'Edit', unit: 'count', aliases: [], nullable: false, public: false, enabled: true },
+          { id: 'revoke', label: 'Revoke', unit: 'count', aliases: [], nullable: false, public: false, enabled: true },
+          { id: 'progress', label: 'Capaian Diolah', unit: 'percent', aliases: [], nullable: false, public: true, enabled: true },
+        ],
+      }
+      dashboard.draft = {
+        ...dashboard.draft,
+        title: title?.trim() || 'Progres Rekonsiliasi Lapangan Usaha (RLU) Sumbar',
+        description: 'Pemantauan rekapitulasi harian progres RLU Provinsi Sumatera Barat per kabupaten/kota dari FASIH.',
+        period: 'PES SE2026',
+        satker: 'BPS Provinsi Sumatera Barat',
+        theme: 'blue',
+        datasets: [rluDataset],
+        widgets: [
+          { id: 'rlu_progress', version: 1, type: 'progress', title: 'Capaian RLU Diolah', dataset: 'rlu', field: 'diolah', target: 'assignment', width: 'quarter' },
+          { id: 'rlu_assignment', version: 1, type: 'kpi', title: 'Total Assignment', dataset: 'rlu', field: 'assignment', aggregation: 'sum', width: 'quarter' },
+          { id: 'rlu_open', version: 1, type: 'kpi', title: 'Masih Open', dataset: 'rlu', field: 'open', aggregation: 'sum', width: 'quarter' },
+          { id: 'rlu_draft', version: 1, type: 'kpi', title: 'Status Draft', dataset: 'rlu', field: 'draft', aggregation: 'sum', width: 'quarter' },
+          { id: 'rlu_map', version: 1, type: 'map', title: 'Peta Capaian RLU Sumbar', description: 'Sebaran persentase Diolah per kabupaten/kota di Sumatera Barat.', dataset: 'rlu', field: 'diolah', target: 'assignment', width: 'full' },
+          {
+            id: 'rlu_table',
+            version: 1,
+            type: 'table',
+            title: 'Rekapitulasi RLU per Kabupaten/Kota',
+            dataset: 'rlu',
+            fields: ['assignment', 'open', 'draft', 'reject', 'diolah', 'submit', 'approve', 'complete', 'progress'],
+            width: 'full',
+            provinceFooter: { enabled: true, rules: { progress: { op: 'ratioOfSums', numerator: 'diolah', denominator: 'assignment' } } },
+          },
+          { id: 'rlu_velocity', version: 1, type: 'velocity', title: 'Tren & Laju Pengolahan Harian', description: 'Kecepatan penambahan Diolah per hari, estimasi selesai (ETA), dan wilayah tercepat.', dataset: 'rlu', field: 'diolah', target: 'assignment', width: 'full' },
+        ],
+      }
+      putDashboard(db, dashboard)
+      audit(db, user.id, 'create_rlu_sumbar', dashboard)
+      return { id: dashboard.id }
+    })
+  }
+  async directIngest(credentials: Credentials, id: string, input: { sourceType: 'fasih_rlu_superset' | 'json_rows'; datasetId?: string; date?: string; time?: string; payload: unknown }) {
+    return this.store.write(db => {
+      const { user, dashboard } = this.protect(db, credentials, id)
+      if (!canUpload(db, user, dashboard)) fail(403, 'FORBIDDEN', 'Anda tidak punya izin memperbarui data dashboard ini.')
+      assertOpen(dashboard)
+      const targetDataset = (input.datasetId ? dashboard.draft.datasets.find(d => d.id === input.datasetId) : dashboard.draft.datasets[0])
+        ?? fail(422, 'DATASET_NOT_FOUND', 'Dataset tujuan tidak ditemukan pada dashboard.')
+      const condition: Condition = {
+        date: input.date && dateSchema.safeParse(input.date).success ? input.date : wibToday(),
+        time: input.time && timeSchema.safeParse(input.time).success ? input.time : wibTimeNow(),
+      }
+      let datasetData: SnapshotData[string]
+      if (input.sourceType === 'fasih_rlu_superset') {
+        datasetData = normalizeFasihRluPayload(input.payload)
+      } else {
+        const rows = Array.isArray(input.payload) ? input.payload : []
+        if (!rows.length) fail(422, 'INVALID_PAYLOAD', 'Payload baris JSON kosong.')
+        datasetData = {
+          rows: rows.map((row, idx) => {
+            const rec = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>
+            const code = String(rec.code ?? idx + 1)
+            const name = String(rec.name ?? code)
+            const values = (rec.values && typeof rec.values === 'object' ? rec.values : rec) as Record<string, string | number | null>
+            return { code, name, values }
+          }),
+        }
+      }
+      const hadSameDay = dashboard.snapshotIds.some(sid => {
+        const existing = db.get<Snapshot>(snapshotKey(dashboard, sid))
+        return existing && !existing.demo && existing.date === condition.date
+      })
+      const snapshotData: SnapshotData = { [targetDataset.id]: datasetData }
+      const fileHash = hash(JSON.stringify({ sourceType: input.sourceType, condition, datasetData }))
+      const snapshot = this.addSnapshot(db, dashboard, condition, snapshotData, fileHash, false)
+      if (dashboard.activeRelease) {
+        const release = addRelease(db, dashboard, dashboard.draft, snapshot)
+        dashboard.activeRelease = release.id
+      }
+      putDashboard(db, dashboard)
+      audit(db, user.id, 'direct_ingest', dashboard, { sourceType: input.sourceType, date: condition.date, rows: datasetData.rows.length, overwritten: hadSameDay })
+      return {
+        snapshotId: snapshot.id,
+        date: condition.date,
+        time: condition.time,
+        rows: datasetData.rows.length,
+        overwritten: hadSameDay,
+        published: Boolean(dashboard.activeRelease),
+      }
     })
   }
   async detail(credentials: Credentials, id: string) {
@@ -768,14 +982,22 @@ export class Monitoring {
       fail(422, 'JOIN_SOURCE_REQUIRED', 'Pilih berkas baru untuk kedua sumber, atau gunakan kedua sumber dari kondisi yang sudah diterapkan.')
     }
     try {
-      const data = Object.fromEntries(sourceIds.map(slot => {
+      const resolveSource = (slot: string, seen = new Set<string>()): SnapshotData[string] => {
+        if (seen.has(slot)) fail(422, 'JOIN_CYCLE', 'Terjadi siklus pada penggabungan sumber.')
+        seen.add(slot)
         const source = dashboard.draft.datasets.find(item => item.id === slot)!
         const file = files[slot]
         const current = snapshot && sameGrain(snapshot, source) ? snapshot.data[slot] : undefined
-        if (file) return [slot, readDataset(file, source, mappings[slot] ?? dashboard.mappings[slot] ?? {}, false)]
-        if (!current) fail(422, 'JOIN_SOURCE_REQUIRED', 'Pilih berkas untuk kedua sumber sebelum memeriksa hasil penggabungan.')
-        return [slot, applyFormulas(source, current)]
-      }))
+        if (file) return readDataset(file, source, mappings[slot] ?? dashboard.mappings[slot] ?? {}, false)
+        if (current) return applyFormulas(source, current)
+        if (source.join) {
+          const leftData = resolveSource(source.join.left.dataset, new Set(seen))
+          const rightData = resolveSource(source.join.right.dataset, new Set(seen))
+          return joinDataset(source, { [source.join.left.dataset]: leftData, [source.join.right.dataset]: rightData }).data
+        }
+        fail(422, 'JOIN_SOURCE_REQUIRED', 'Pilih berkas untuk kedua sumber sebelum memeriksa hasil penggabungan.')
+      }
+      const data = Object.fromEntries(sourceIds.map(slot => [slot, resolveSource(slot)]))
       const result = joinDataset(dataset, data)
       return { matched: result.matched, unmatched: result.unmatched, rows: result.data.rows.slice(0, 6), condition: Object.keys(files).length ? undefined : snapshot && { date: snapshot.date, time: snapshot.time } }
     } catch (error) {
@@ -840,8 +1062,14 @@ export class Monitoring {
     const discard = () => Promise.allSettled(objectSlots.map(slot => this.objects.remove(importObject(jobId, slot))))
     let result
     try {
-      const staged = await Promise.allSettled(objectSlots.map(slot => this.objects.put(importObject(jobId, slot), files[slot].bytes)))
-      if (staged.some(entry => entry.status === 'rejected')) fail(503, 'STORAGE_UNAVAILABLE', 'Berkas belum tersimpan. Coba unggah lagi.')
+      for (const slot of objectSlots) {
+        try {
+          await this.objects.put(importObject(jobId, slot), files[slot].bytes)
+        } catch {
+          await discard()
+          fail(503, 'STORAGE_UNAVAILABLE', 'Berkas belum tersimpan. Coba unggah lagi.')
+        }
+      }
       result = await this.store.write(db => {
         const current = this.protectUpload(db, credentials, id).dashboard
         assertOpen(current)
@@ -921,8 +1149,10 @@ export class Monitoring {
     } catch (error) {
       if (error instanceof ImportError) errors.push(error.notice)
       else {
+        console.error('IMPORT_FAILED', job.id, error)
         status = 'failed'
-        errors.push({ code: 'IMPORT_FAILED', message: 'Berkas belum dapat diproses. Coba unggah kembali.' })
+        const detail = error instanceof Error && error.message ? ` (${error.message})` : ''
+        errors.push({ code: 'IMPORT_FAILED', message: `Berkas belum dapat diproses${detail}. Coba unggah kembali.` })
       }
     }
     await this.store.write(db => {

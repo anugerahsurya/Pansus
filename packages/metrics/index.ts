@@ -149,7 +149,7 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
   const statusFieldIds = new Set(statusFields.map(field => field.id))
   const preStatusMatches = matchFields.filter(field => !statusFieldIds.has(field.match!.field))
   const postStatusMatches = matchFields.filter(field => statusFieldIds.has(field.match!.field))
-  return { ...data, rows: data.rows.map(row => {
+  const mapRow = (row: DataRow): DataRow => {
     const values = { ...row.values }
     if (!dataset.groupBy?.enabled) {
       for (const field of preStatusMatches) {
@@ -176,7 +176,12 @@ export function applyFormulas(dataset: Dataset, data: DatasetData): DatasetData 
       }
     }
     return { ...row, values }
-  }) }
+  }
+  return {
+    ...data,
+    rows: data.rows.map(mapRow),
+    ...(data.detail?.length ? { detail: data.detail.map(mapRow) } : {}),
+  }
 }
 
 export function aggregate(data: DatasetData, field: string, rule: Rule = { op: 'sum' }, dataset?: Dataset): { value: Value; coverage: number; reason?: string } {

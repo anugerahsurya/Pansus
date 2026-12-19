@@ -108,7 +108,10 @@ export function Alert({ children, tone = 'error' }: { children: ReactNode; tone?
   return <div className={'notice notice-' + tone} role={tone === 'error' ? 'alert' : 'status'}><CircleAlert size={18} /><div>{children}</div></div>
 }
 export const Loading = () => <div role="status" className="page-loader">
-  <span className="loading-bars" aria-hidden="true"><i /><i /><i /><i /></span>
+  <svg className="spinner-ring" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+    <circle className="spinner-track" cx="18" cy="18" r="14" strokeWidth="3" />
+    <path className="spinner-arc" d="M18 4a14 14 0 0 1 14 14" strokeWidth="3" strokeLinecap="round" />
+  </svg>
   <span>Memuat data…</span>
 </div>
 export function useData<T>(url: string, retainFor?: string) {

@@ -507,6 +507,7 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
   const mappedFields = fields.filter(field => field.index >= 0).map(field => field.index)
   if (!mappedFields.length || new Set(mappedFields).size !== mappedFields.length || !pair && mappedFields.includes(key)) invalid('MAPPING_CONFLICT', 'Pilih kolom sumber yang berbeda untuk setiap indikator.', file.name)
   const rows: DataRow[] = []
+  const subSlsDetails: DataRow[] = []
   const seen = new Set<string>()
   const allowDuplicates = Boolean(dataset.groupBy?.enabled)
   let reported: Values | undefined
@@ -541,10 +542,11 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
     }
     const isProvince = province(input)
     const code = codedGrain ? bpsObservation(input, codedGrain) : undefined
-    const region = isProvince ? null : codedGrain ? (code ? { code, name: code } : null) : findRegion(regionText(input))
+    const subSlsCode = !isProvince && !codedGrain && dataset.groupBy?.enabled ? bpsObservation(input, 'sub_sls') : undefined
+    const region = isProvince ? null : codedGrain ? (code ? { code, name: code } : null) : (findRegion(regionText(input)) ?? (subSlsCode ? findRegion(subSlsCode.slice(0, 4)) : null))
     if (pes && isProvince) continue
     if (!isProvince && !region) invalid('UNKNOWN_REGION', codedGrain ? `Isi kode BPS Sumatera Barat dengan ${geographicCodeWidths[codedGrain]} digit dalam format teks.` : 'Kode atau nama kabupaten/kota tidak ditemukan pada master Sumatera Barat.', location)
-    const values: Values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, pes)]))
+    const values: Values = Object.fromEntries(fields.map(({ field, index }) => [field.id, read(field, index, pes || field.unit === 'count')]))
     if (isProvince) {
       if (reported) invalid('DUPLICATE_PROVINCE', 'Baris rekap provinsi muncul lebih dari sekali.', location)
       for (const { field, index } of reportedFields) values[field.id] = read(field, index, false)
@@ -554,10 +556,14 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
     if (!allowDuplicates && seen.has(region!.code)) invalid('DUPLICATE_REGION', `Wilayah ${region!.name} muncul lebih dari sekali. Aktifkan Agregasi baris pada Edit kolom jika ingin menggabungkannya.`, location)
     seen.add(region!.code)
     rows.push({ ...region!, values, source: location, ...(codedGrain && codedGrain !== 'sub_sls' && { level: codedGrain }) })
+    if (subSlsCode) {
+      const subName = String(input).trim().replace(/^\[\s*13\d+\s*\]\s*/u, '') || subSlsCode
+      subSlsDetails.push({ code: subSlsCode, parent: region!.code, name: subName, values, source: location })
+    }
   }
   if (!rows.length) invalid('EMPTY_DATA', isPerson || isRecord ? 'Tidak ada baris observasi yang dapat dibaca.' : codedGrain ? 'Tidak ada baris dengan kode BPS yang dapat dibaca.' : 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
   const finalRows = dataset.groupBy?.enabled ? groupDatasetRows(dataset, rows) : rows
-  return applyFormulas(dataset, { rows: finalRows, reported })
+  return applyFormulas(dataset, { rows: finalRows, reported, ...(subSlsDetails.length ? { detail: subSlsDetails } : {}) })
 }
 
 export function previewSource(file: InputFile, dataset: Dataset | undefined, mapping: UploadMapping) {
@@ -613,7 +619,19 @@ export function joinDataset(dataset: Dataset, input: SnapshotData): { data: Data
     return { code: row.code, name: row.name, values }
   })
   const finalRows = dataset.groupBy?.enabled ? groupDatasetRows(dataset, rows) : rows
-  return { data: applyFormulas(dataset, { rows: finalRows }), matched, unmatched: rows.length - matched }
+  let detail: DataRow[] | undefined
+  if (left.detail?.length && right.detail?.length) {
+    const rightDetailLookup = new Map(right.detail.map(r => [r.code, r]))
+    detail = left.detail.map(row => {
+      const other = rightDetailLookup.get(row.code)
+      const values = Object.fromEntries(fields.map(field => {
+        const column = join.columns[field.id]
+        return [field.id, column ? (column.side === 'left' ? row : other)?.values[column.field] ?? null : null]
+      }))
+      return { code: row.code, parent: row.parent, name: row.name, level: row.level, values }
+    })
+  }
+  return { data: applyFormulas(dataset, { rows: finalRows, ...(detail?.length ? { detail } : {}) }), matched, unmatched: rows.length - matched }
 }
 
 function susenasBlocks(file: InputFile, datasets: Dataset[], mapping: UploadMapping): SnapshotData {

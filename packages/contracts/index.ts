@@ -61,7 +61,7 @@ const datasetSchema = z.object({
   fields: z.array(fieldSchema).min(1).max(50), publicDetail: z.boolean().optional(), join: joinSchema.optional(),
   groupBy: groupBySchema.optional(),
 })
-const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'day_counter', 'link', 'schedule'])
+const widgetType = z.enum(['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'day_counter', 'link', 'schedule', 'velocity', 'map'])
 export const widgetWidths = ['quarter', 'third', 'half', 'two-thirds', 'full'] as const
 export const dashboardThemes = ['teal', 'blue', 'plum', 'economy', 'slate'] as const
 export const heroArts = ['none', 'geometric', 'economy', 'agriculture', 'population', 'statistics'] as const
@@ -86,12 +86,24 @@ const widgetSchema = z.object({
   deltaFields: z.array(idSchema).max(16).optional(),
   badgeFields: z.array(idSchema).max(16).optional(),
 })
+export const summaryReportSchema = z.object({
+  mode: z.enum(['default', 'rl_table']).default('default'),
+  startDate: dateSchema.optional(),
+  endDate: dateSchema.optional(),
+  openField: z.string().trim().max(40).optional(),
+  draftField: z.string().trim().max(40).optional(),
+  totalField: z.string().trim().max(40).optional(),
+  doneField: z.string().trim().max(40).optional(),
+  footerLeft: z.string().trim().max(100).optional(),
+})
 export const definitionSchema = z.object({
   schemaVersion: z.literal(1), title: z.string().trim().min(3).max(100),
   description: z.string().trim().max(300), satker: z.string().trim().min(2).max(100),
   period: z.string().trim().min(1).max(60), timezone: z.literal('Asia/Jakarta'),
   theme: z.enum(dashboardThemes),
   heroArt: z.enum(heroArts).optional(),
+  baselineFrom: dateSchema.optional(),
+  summaryReport: summaryReportSchema.optional(),
   datasets: z.array(datasetSchema).min(1).max(16),
   widgets: z.array(widgetSchema).max(24),
 }).superRefine((definition, ctx) => {
@@ -180,6 +192,7 @@ export const definitionSchema = z.object({
 })
 
 export type Definition = z.infer<typeof definitionSchema>
+export type SummaryReportConfig = z.infer<typeof summaryReportSchema>
 export type Dataset = z.infer<typeof datasetSchema>
 export type Field = z.infer<typeof fieldSchema>
 export type DatasetJoin = z.infer<typeof joinSchema>
@@ -213,9 +226,11 @@ export type UploadMapping = { sheet?: string; headerRow?: number; jsonPath?: str
 export const templateIds = ['pes', 'susenas', 'assignment', 'custom'] as const
 export type TemplateId = typeof templateIds[number]
 export type ReleaseSummary = Condition & { id: string; version: number; createdAt: string }
+export type TrendPoint = { date: string; time: string; datasets: Record<string, Record<string, number>> }
 export type Report = {
   id: string; slug: string; definition: Definition; template: TemplateId; demo: boolean; condition: Condition;
   data: SnapshotData; baseline: SnapshotData | null; baselineCondition?: Condition | null; baselineReason: string | null; history: ReleaseSummary[];
+  trendHistory?: TrendPoint[];
   collection?: CollectionReport[];
   currentRelease: string; activityStatus: 'active' | 'closed'; closedAt: string | null;
   dormant?: boolean; dormantReason?: string | null;

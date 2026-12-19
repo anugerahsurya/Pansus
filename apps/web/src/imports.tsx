@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Eye, Info, Plus, Settings2, Sparkles, Wifi } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
+import * as XLSX from 'xlsx'
 import type { Dataset, Definition, UploadMapping, Widget } from '../../../packages/contracts/index'
 import { analysisFormat, type AiClarification, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
 import { formatDateTime } from '../../../packages/contracts/datetime'
@@ -494,21 +495,95 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
             {!assignment && savedInputs && !sameCondition && <button type="button" className="button subtle" onClick={() => { invalidateCheck(); setDate(savedInputs.date); setTime(savedInputs.time) }}>Pakai kondisi terakhir · {conditionDate(savedInputs.date)} · {savedInputs.time} WIB</button>}
             {!assignment && matchingInputs && <p className="muted-text">{sameCondition ? 'Berkas tersimpan bisa dipakai kembali pada kondisi ini.' : 'Cukup unggah berkas yang berubah (misalnya progres harian); sumber tetap lainnya otomatis memakai berkas tersimpan terakhir.'}</p>}
           </div>}
-          {!setup && initialUpload && !assignment && !auto && !workbook && slots.length > 1 &&
+          {!setup && !assignment && !auto && !workbook && slots.length > 1 &&
             <div className="actions">
               <label className="button input-picker">
-                Pilih beberapa berkas
-                <input type="file" aria-label="Pilih berkas sesuai urutan sumber" multiple accept={tabularFormats} onChange={event => {
+                Pilih beberapa berkas (otomatis cocokkan)
+                <input type="file" aria-label="Pilih beberapa berkas sekaligus untuk dicocokkan otomatis" multiple accept={tabularFormats} onChange={async event => {
                   invalidateCheck()
                   const selected = Array.from(event.target.files ?? [])
                   event.target.value = ''
                   if (!selected.length) return
-                  if (selected.length > slots.length) { setError(`Pilih maksimal ${slots.length} berkas sesuai urutan tabel.`); return }
-                  setFiles(Object.fromEntries(slots.map((slot, index) => [slot.id, selected[index]])))
+                  if (selected.length > slots.length) { setError(`Pilih maksimal ${slots.length} berkas sesuai jumlah sumber.`); return }
+
+                  // Read header + sample cells fingerprint from each file
+                  const fingerprints = await Promise.all(selected.map(async file => {
+                    try {
+                      const buf = await file.arrayBuffer()
+                      const wb = XLSX.read(buf, { sheetRows: 8 })
+                      const sheet = wb.Sheets[wb.SheetNames[0]]
+                      const rows = sheet ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 }) : []
+                      const text = rows.map(r => (Array.isArray(r) ? r.join(' ') : '')).join(' ').toLowerCase()
+                      const flatCells = rows.flatMap(r => Array.isArray(r) ? r : []).map(v => String(v ?? '').trim().toLowerCase())
+                      // Sum numeric values in row 1..6 to distinguish Usaha vs Individu when headers are identical
+                      const numSig = rows.slice(1).reduce<number>((sum, r) => sum + (Array.isArray(r) ? r.slice(1).reduce<number>((s, v) => s + (Number(v) || 0), 0) : 0), 0)
+                      return { file, nameLower: file.name.toLowerCase(), text, flatCells, numSig }
+                    } catch {
+                      return { file, nameLower: file.name.toLowerCase(), text: '', flatCells: [] as string[], numSig: 0 }
+                    }
+                  }))
+
+                  const scoreSlot = (fp: (typeof fingerprints)[number], slot: (typeof slots)[number]) => {
+                    let score = 0
+                    const labelLower = slot.label.toLowerCase()
+                    const ds = physical.find(d => d.id === slot.id)
+                    const fieldTokens = ds ? ds.fields.flatMap(f => [f.label, ...f.aliases]).map(t => t.toLowerCase()).filter(Boolean) : []
+                    for (const tok of fieldTokens) {
+                      if (fp.text.includes(tok)) score += 12
+                    }
+                    // Domain-specific unique indicators
+                    if (labelLower.includes('usaha') || labelLower.includes('rlu')) {
+                      if (fp.text.includes('usaha baru berdiri')) score += 60
+                      if (fp.nameLower.includes('usaha') || fp.nameLower.includes('rlu')) score += 35
+                      if (fp.text.includes('anggota keluarga') || fp.text.includes('keluarga baru')) score -= 40
+                    }
+                    if (labelLower.includes('individu') || labelLower.includes('rli')) {
+                      if (fp.text.includes('anggota keluarga baru')) score += 60
+                      if (fp.nameLower.includes('individu') || fp.nameLower.includes('rli')) score += 35
+                      if (fp.text.includes('usaha baru') || fp.text.includes('keluarga baru terbentuk')) score -= 40
+                    }
+                    if (labelLower.includes('keluarga') || labelLower.includes('rlk')) {
+                      if (fp.text.includes('keluarga baru terbentuk')) score += 60
+                      if (fp.nameLower.includes('keluarga') || fp.nameLower.includes('rlk')) score += 35
+                      if (fp.text.includes('rejected by pengawas')) score += 50
+                      if (fp.text.includes('usaha baru') || fp.text.includes('anggota keluarga')) score -= 40
+                    }
+                    const isStatusSlot = labelLower.includes('status')
+                    const isStatusFile = fp.text.includes('submitted by pencacah') && !fp.text.includes('data rekon')
+                    if (isStatusSlot && isStatusFile) score += 45
+                    if (!isStatusSlot && fp.text.includes('data rekon masuk')) score += 45
+                    if (isStatusSlot !== isStatusFile) score -= 35
+                    // Disambiguate Status Usaha vs Status Individu by 1312 row / numeric magnitude if headers are identical
+                    if (isStatusSlot && isStatusFile && !fp.text.includes('rejected')) {
+                      const has1312Indiv = fp.flatCells.includes('2892') || fp.flatCells.includes('2222')
+                      const has1312Usaha = fp.flatCells.includes('2070') || fp.flatCells.includes('243')
+                      if (labelLower.includes('individu') && has1312Indiv) score += 40
+                      if (labelLower.includes('usaha') && has1312Usaha) score += 40
+                    }
+                    return score
+                  }
+
+                  // Greedy best-match assignment
+                  const pairs: { fpIdx: number; slotId: string; score: number }[] = []
+                  fingerprints.forEach((fp, fpIdx) => {
+                    for (const slot of slots) pairs.push({ fpIdx, slotId: slot.id, score: scoreSlot(fp, slot) })
+                  })
+                  pairs.sort((a, b) => b.score - a.score)
+                  const usedFiles = new Set<number>()
+                  const usedSlots = new Set<string>()
+                  const matched: Record<string, File> = {}
+                  for (const p of pairs) {
+                    if (usedFiles.has(p.fpIdx) || usedSlots.has(p.slotId)) continue
+                    usedFiles.add(p.fpIdx)
+                    usedSlots.add(p.slotId)
+                    matched[p.slotId] = fingerprints[p.fpIdx].file
+                  }
+                  setFiles(current => ({ ...current, ...matched }))
                   setError('')
+                  setSuccess(`${Object.keys(matched).length} berkas dikenali otomatis dan dipetakan ke masing-masing sumber.`)
                 }} />
               </label>
-              <span className="muted-text">Urutan berkas mengikuti tabel sumber.</span>
+              <span className="muted-text">Pilih semua berkas sekaligus (urutan bebas); sistem mencocokkan otomatis berdasarkan isi kolom.</span>
             </div>}
             {setup && detail.template === 'susenas' && <label>Profil sumber<Select value={workbook ? 'workbook' : 'separate'} options={[{ value: 'workbook', label: 'Satu workbook Susenas dan Seruti' }, { value: 'separate', label: 'Berkas terpisah per dataset' }]} onChange={value => { invalidateCheck(); setWorkbook(value === 'workbook'); setSuggestion(undefined) }} /></label>}
             {setup && detail.template === 'pes' && <label>Cara memilih berkas<Select value={auto ? 'auto' : 'manual'} options={[{ value: 'auto', label: 'Deteksi otomatis' }, { value: 'manual', label: `Pilih per dataset${detail.aiAvailable ? ' (manual atau Gemini)' : ''}` }]} onChange={value => { invalidateCheck(); setAuto(value === 'auto'); setSuggestion(undefined) }} /></label>}

@@ -80,7 +80,7 @@ export class LoadingTracker {
           this.state = { ...this.state, visible: true }
           this.compute()
         }
-      }, 220)
+      }, 80)
     }
     this.compute()
     return id
@@ -110,7 +110,10 @@ export function GlobalLoadingBar() {
     <div className="global-loading" role="status" aria-live="polite" aria-label={snap.label}>
       <div className="global-loading-track"><span className="global-loading-fill" style={{ width: `${snap.percent}%` }} /></div>
       <div className="global-loading-pill">
-        <span className="global-loading-dot" aria-hidden="true" />
+        <svg className="spinner-ring spinner-sm" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <circle className="spinner-track" cx="18" cy="18" r="14" strokeWidth="3.5" />
+          <path className="spinner-arc" d="M18 4a14 14 0 0 1 14 14" strokeWidth="3.5" strokeLinecap="round" />
+        </svg>
         <span className="global-loading-label">{snap.label}</span>
         <strong className="global-loading-pct">{snap.percent}%</strong>
         {snap.elapsedSec >= 1 && <small className="global-loading-time">{snap.elapsedSec.toFixed(1)} dtk</small>}

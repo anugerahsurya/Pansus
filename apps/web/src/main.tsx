@@ -9,7 +9,24 @@ import { Catalog, Guide, Login, PrintReport, Reader, ShareExchange, Templates } 
 import { Members, Profile } from './profile'
 import './styles.css'
 
-const Studio = lazy(() => import('./studio'))
+const lazyRetry = <T extends React.ComponentType<unknown>>(loader: () => Promise<{ default: T }>) =>
+  lazy(async () => {
+    try {
+      const mod = await loader()
+      sessionStorage.removeItem('pansus-chunk-reload')
+      return mod
+    } catch (error) {
+      if (!sessionStorage.getItem('pansus-chunk-reload')) {
+        sessionStorage.setItem('pansus-chunk-reload', '1')
+        window.location.reload()
+        return new Promise<never>(() => {})
+      }
+      throw error
+    }
+  })
+
+const Studio = lazyRetry(() => import('./studio'))
+const LivePreviewWindow = lazyRetry(() => import('./studio').then(m => ({ default: m.LivePreviewWindow })))
 
 function RequireSession() {
   const { user } = useAuth()
@@ -25,6 +42,11 @@ function App() {
   useEffect(() => { api<Account | null>('/auth/me').then(setUser, () => setUser(null)) }, [])
   useEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   if (location.pathname.startsWith('/render/')) return <Routes><Route path="/render/:ticket" element={<PrintReport />} /></Routes>
+  if (location.pathname.endsWith('/live-preview')) return <AuthContext.Provider value={{ user, setUser }}><GlobalLoadingBar /><Suspense fallback={<Loading />}><Routes>
+    <Route element={<RequireSession />}>
+      <Route path="/studio/:id/live-preview" element={<LivePreviewWindow />} />
+    </Route>
+  </Routes></Suspense></AuthContext.Provider>
   return <AuthContext.Provider value={{ user, setUser }}><GlobalLoadingBar /><a className="skip-link" href="#isi-utama">Ke isi utama</a><Shell><Suspense fallback={<Loading />}><Routes>
     <Route path="/masuk" element={<Login />} />
     <Route path="/bagikan" element={<ShareExchange />} />
@@ -44,5 +66,13 @@ function App() {
   </Routes></Suspense></Shell></AuthContext.Provider>
 }
 
-const router = createBrowserRouter([{ path: '*', element: <App /> }])
+function RouteFallback() {
+  return <main className="main"><div className="panel state-panel">
+    <h1>Pembaruan aplikasi tersedia</h1>
+    <p>Versi baru Pansus telah diterbitkan. Muat ulang halaman untuk melanjutkan.</p>
+    <button type="button" className="button primary" onClick={() => window.location.reload()}>Muat ulang halaman</button>
+  </div></main>
+}
+
+const router = createBrowserRouter([{ path: '*', element: <App />, errorElement: <RouteFallback /> }])
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

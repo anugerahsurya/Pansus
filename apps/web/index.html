@@ -16,7 +16,19 @@
     <title>Pansus · Pantau Survei dan Sensus · BPS Sumatera Barat</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100dvh;display:grid;place-items:center;font-family:system-ui,-apple-system,sans-serif;color:#475569;background:transparent">
+        <div style="display:grid;justify-items:center;gap:12px">
+          <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <circle cx="18" cy="18" r="14" stroke="#cbd5e1" stroke-width="3" />
+            <path d="M18 4a14 14 0 0 1 14 14" stroke="#1e3a5f" stroke-width="3" stroke-linecap="round">
+              <animateTransform attributeName="transform" type="rotate" from="0 18 18" to="360 18 18" dur="0.8s" repeatCount="indefinite" />
+            </path>
+          </svg>
+          <span style="font-size:13px;font-weight:600;letter-spacing:-0.01em">Memuat Pansus…</span>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

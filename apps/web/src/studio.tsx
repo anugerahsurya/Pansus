@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, CheckCircle2, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Search, Settings, Settings2, Trash2 } from 'lucide-react'
 import { initialPreviewRows } from '../../../packages/contracts/csv-analysis'
-import type { ReleaseSummary, Visibility } from '../../../packages/contracts/index'
+import type { Definition, ReleaseSummary, Visibility } from '../../../packages/contracts/index'
 import { api, conditionDate, type DashboardDetail, type DashboardItem } from './api'
 import { Alert, Breadcrumb, canOpenStudio, Loading, useAuth, useData } from './common'
 import { Editor } from './editor'
@@ -25,6 +25,35 @@ export default function Studio() {
     <Breadcrumb parts={['Studio pengelola']} /><div className="panel state-panel"><span className="metric-icon"><Lock size={22} /></span><h1>Studio pengelola</h1><p>Akun ini belum memiliki izin mengelola dashboard.</p><Link className="button primary" to="/katalog">Kembali ke katalog <ArrowRight size={16} /></Link></div>
   </>
   return <>{error && <Alert>{error}</Alert>}{id ? <Workspace id={id} key={id} /> : <DashboardList admin={user.permissions.dashboards} logout={logout} />}</>
+}
+
+export function LivePreviewWindow() {
+  const { id } = useParams()
+  const { data, error, loading, reload } = useData<DashboardDetail>(id ? `/admin/dashboards/${id}` : '', id)
+  const [liveDraft, setLiveDraft] = useState<Definition>()
+
+  useEffect(() => {
+    if (!id || typeof BroadcastChannel === 'undefined') return
+    const ch = new BroadcastChannel(`pansus-live-preview:${id}`)
+    ch.onmessage = event => {
+      if (event.data?.type === 'draft' && event.data.definition) {
+        setLiveDraft(event.data.definition as Definition)
+      }
+    }
+    ch.postMessage({ type: 'ping' })
+    return () => ch.close()
+  }, [id])
+
+  if (loading && !data) return <Loading />
+  if (error) return <main className="main"><Alert>{error} <button type="button" className="text-button" onClick={reload}>Coba lagi</button></Alert></main>
+  if (!data) return null
+  return <main className="main live-preview-main">
+    <div className="panel live-preview-bar" role="status">
+      <span><strong>Pratinjau Langsung (Monitor Kedua)</strong> · Tersinkron otomatis saat Anda mengedit di Studio</span>
+      <button type="button" className="button subtle" onClick={reload}>Muat ulang data</button>
+    </div>
+    <DraftPreview detail={data} draft={liveDraft ?? data.draft} />
+  </main>
 }
 
 function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }) {
