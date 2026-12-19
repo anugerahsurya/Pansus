@@ -940,7 +940,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             if (ratio != null) {
               const met = ratio >= rlSchedule.cumulativeTarget
               const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
-              trackBadge = <span className={`track-pill ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+              trackBadge = <span className={`track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+                <i className="track-arrow" aria-hidden="true">{met ? '▲' : '▼'}</i>
                 {field?.unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
               </span>
             }
@@ -1210,7 +1211,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           if (ratio != null) {
             const met = ratio >= rlSchedule.cumulativeTarget
             const tip = `${met ? 'On track' : 'Di bawah target'} · Target kumulatif Hari ke-${rlSchedule.elapsedDays}: ${pct.format(rlSchedule.cumulativeTarget)}`
-            footerBadge = <span className={`track-pill ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+            footerBadge = <span className={`track-cell ${met ? 'is-met' : 'is-behind'}`} title={tip}>
+              <i className="track-arrow" aria-hidden="true">{met ? '▲' : '▼'}</i>
               {unit === 'percent' ? (met ? 'On track' : 'Di bawah') : pct.format(ratio)}
             </span>
           }
