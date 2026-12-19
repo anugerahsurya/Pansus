@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Eye, Info, Plus, Settings2, Sparkles, Wifi } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
-import * as XLSX from 'xlsx'
 import type { Dataset, Definition, UploadMapping, Widget } from '../../../packages/contracts/index'
 import { analysisFormat, type AiClarification, type CsvAnalysisStage, type GeminiStatus } from '../../../packages/contracts/csv-analysis'
 import { formatDateTime } from '../../../packages/contracts/datetime'
@@ -507,6 +506,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                   if (selected.length > slots.length) { setError(`Pilih maksimal ${slots.length} berkas sesuai jumlah sumber.`); return }
 
                   // Read header + sample cells fingerprint from each file
+                  const XLSX = await import('xlsx')
                   const fingerprints = await Promise.all(selected.map(async file => {
                     try {
                       const buf = await file.arrayBuffer()

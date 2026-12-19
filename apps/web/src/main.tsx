@@ -6,7 +6,6 @@ import { api, type Account } from './api'
 import { AuthContext, Loading, Shell, useAuth } from './common'
 import { GlobalLoadingBar } from './loading'
 import { Catalog, Guide, Login, PrintReport, Reader, ShareExchange, Templates } from './portal'
-import { Members, Profile } from './profile'
 import './styles.css'
 
 const lazyRetry = <T extends React.ComponentType<unknown>>(loader: () => Promise<{ default: T }>) =>
@@ -27,6 +26,8 @@ const lazyRetry = <T extends React.ComponentType<unknown>>(loader: () => Promise
 
 const Studio = lazyRetry(() => import('./studio'))
 const LivePreviewWindow = lazyRetry(() => import('./studio').then(m => ({ default: m.LivePreviewWindow })))
+const Profile = lazyRetry(() => import('./profile').then(m => ({ default: m.Profile })))
+const Members = lazyRetry(() => import('./profile').then(m => ({ default: m.Members })))
 
 function RequireSession() {
   const { user } = useAuth()

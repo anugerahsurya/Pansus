@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef } from '@tanstack/react-table'
 import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ChevronsUpDown, Download, ExternalLink, FileText, Maximize2, RotateCw, Search, X } from 'lucide-react'
-import * as XLSX from 'xlsx'
 import type { CollectionReport, DataRow, Dataset, DatasetData, Field, Report, SummaryReportConfig, Value, Widget } from '../contracts/index'
 import { formatDateTime } from '../contracts/datetime'
 import { groupedBarLimit, singleBarLimit } from '../contracts/visualization'
@@ -1026,7 +1025,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     const next = sort?.field !== field ? { field, reverse: false } : sort.reverse ? undefined : { field, reverse: true }
     onSort?.(next)
   }
-  function downloadFilteredExcel() {
+  async function downloadFilteredExcel() {
     const selectedFields = (widget.fields ?? []).map(id => dataset.fields.find(item => item.id === id)).filter((f): f is Field => Boolean(f))
     const hasDistinctCode = rows.some(row => row.code && row.code !== row.name)
     const exportRows = rows.map(row => {
@@ -1052,6 +1051,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       }
       return record
     })
+    const XLSX = await import('xlsx')
     const sheet = XLSX.utils.json_to_sheet(exportRows)
     const book = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(book, sheet, widget.title.replace(/[\\/?*[\]:]/g, '').slice(0, 31) || 'Data')
