@@ -204,21 +204,28 @@ function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefine
   const fields = dataset.fields.filter(f => f.public && f.enabled !== false)
   const openF = findFieldByNames(fields, cfg?.openField, [/^open$/i, /\bopen\b/i])
   const draftF = findFieldByNames(fields, cfg?.draftField, [/^draft$/i, /^draf$/i, /\bdraft?\b/i])
+  const rejectF = findFieldByNames(fields, undefined, [/^reject\s*admin$/i, /\breject\b/i])
   const totalF = findFieldByNames(fields, cfg?.totalField, [/^target$/i, /^total$/i, /^assignment$/i, /\btotal\b/i, /\btarget\b/i, /\bassignment\b/i])
-  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk\b/i, /^done$/i, /\bdiolah\b/i, /\bsubmit\b/i, /\bselesai\b/i, /selain\s*open/i])
+  const doneF = findFieldByNames(fields, cfg?.doneField, [/^selesai$/i, /^diolah$/i, /^submitted$/i, /^masuk\b/i, /^done\b/i, /\bdiolah\b/i, /\bsubmit\b/i, /\bselesai\b/i, /selain\s*open/i])
 
   for (const r of data.rows) {
     if (!r?.code) continue
     const code = String(r.code).slice(0, 4)
     const open = openF ? (Number(r.values[openF.id]) || 0) : 0
-    const draft = draftF ? (Number(r.values[draftF.id]) || 0) : 0
+    const rawDraft = draftF ? (Number(r.values[draftF.id]) || 0) : 0
+    const reject = rejectF ? (Number(r.values[rejectF.id]) || 0) : 0
+    const draft = rawDraft + reject
     let done = doneF ? (Number(r.values[doneF.id]) || 0) : 0
     let target = totalF ? (Number(r.values[totalF.id]) || 0) : 0
 
-    if ((!totalF || target <= 0) && (openF || draftF || doneF)) {
-      target = open + draft + done
-    } else if (totalF && !doneF) {
+    if (totalF && target > 0) {
+      // Reject Admin termasuk Draft, sehingga Selain Open & Draft = Target - Open - (Draft + Reject)
       done = Math.max(0, target - open - draft)
+    } else if (openF || draftF || rejectF || doneF) {
+      if (reject > 0 && doneF && /\bdiolah\b/i.test(doneF.label) && done >= reject) {
+        done = Math.max(0, done - reject)
+      }
+      target = open + draft + done
     }
 
     const prev = result.get(code)
@@ -875,6 +882,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       const siblingTotalField = isDiolahCol ? siblingFields.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label)) : undefined
       const siblingOpenField = isDiolahCol ? siblingFields.find(f => /\bopen\b/i.test(f.label)) : undefined
       const siblingDraftField = isDiolahCol ? siblingFields.find(f => /\bdraft?\b/i.test(f.label)) : undefined
+      const siblingRejectField = isDiolahCol ? siblingFields.find(f => /\breject\b/i.test(f.label)) : undefined
       const def: ColumnDef<DataRow> = {
         id,
         header: () => {
@@ -921,13 +929,15 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
               ratio = val
             } else if (isDiolahCol) {
               const rowVals = context.row.original.values
+              const o = siblingOpenField ? (Number(rowVals[siblingOpenField.id]) || 0) : 0
+              const d = siblingDraftField ? (Number(rowVals[siblingDraftField.id]) || 0) : 0
+              const rej = siblingRejectField ? (Number(rowVals[siblingRejectField.id]) || 0) : 0
               let tot = siblingTotalField ? (Number(rowVals[siblingTotalField.id]) || 0) : 0
-              if (tot <= 0) {
-                const o = siblingOpenField ? (Number(rowVals[siblingOpenField.id]) || 0) : 0
-                const d = siblingDraftField ? (Number(rowVals[siblingDraftField.id]) || 0) : 0
-                tot = o + d + val
-              }
-              if (tot > 0) ratio = val / tot
+              if (tot <= 0) tot = o + d + rej + val
+              const effectiveDone = tot > 0 && (siblingOpenField || siblingDraftField || siblingRejectField)
+                ? Math.max(0, tot - o - (d + rej))
+                : val
+              if (tot > 0) ratio = effectiveDone / tot
             }
             if (ratio != null) {
               const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
@@ -1213,19 +1223,20 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             const totF = sibs.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label))
             const openF = sibs.find(f => /\bopen\b/i.test(f.label))
             const draftF = sibs.find(f => /\bdraft?\b/i.test(f.label))
+            const rejectF = sibs.find(f => /\breject\b/i.test(f.label))
             let totSum = 0
+            let doneSum = 0
             for (const r of data.rows) {
               const diolahVal = Number(r.values[id]) || 0
+              const o = openF ? (Number(r.values[openF.id]) || 0) : 0
+              const d = draftF ? (Number(r.values[draftF.id]) || 0) : 0
+              const rej = rejectF ? (Number(r.values[rejectF.id]) || 0) : 0
               const rowTot = totF ? (Number(r.values[totF.id]) || 0) : 0
-              if (rowTot > 0) {
-                totSum += rowTot
-              } else {
-                const o = openF ? (Number(r.values[openF.id]) || 0) : 0
-                const d = draftF ? (Number(r.values[draftF.id]) || 0) : 0
-                totSum += o + d + diolahVal
-              }
+              const effTot = rowTot > 0 ? rowTot : (o + d + rej + diolahVal)
+              totSum += effTot
+              doneSum += (openF || draftF || rejectF) ? Math.max(0, effTot - o - (d + rej)) : diolahVal
             }
-            if (totSum > 0) ratio = result.value / totSum
+            if (totSum > 0) ratio = doneSum / totSum
           }
           if (ratio != null) {
             const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
