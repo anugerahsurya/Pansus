@@ -360,8 +360,8 @@ function RlSummaryExport({ report }: { report: Report }) {
               <Fragment key={ds.id}>
                 <th className="rl-col-num rl-group-start">Target</th>
                 <th className="rl-col-num">Open</th>
-                <th className="rl-col-num">Draf</th>
-                <th className="rl-col-num">Selain<br />Open &amp; Draf</th>
+                <th className="rl-col-num">Draft</th>
+                <th className="rl-col-num">Selain<br />Open &amp; Draft</th>
                 <th className="rl-col-num">Progres<br /><small>min. {pct.format(schedule.cumulativeTarget)}</small></th>
               </Fragment>
             ))}
