@@ -96,6 +96,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   const [applied, setApplied] = useState<{ slot: string; designed: boolean }>()
   const [convertingPdf, setConvertingPdf] = useState<string>()
   const [slotWarnings, setSlotWarnings] = useState<Record<string, { message: string; suggestedSlotId?: string; suggestedLabel?: string }>>({})
+  const [slotSummaries, setSlotSummaries] = useState<Record<string, { total: number; rows: number }>>({})
   const [convertedDownloads, setConvertedDownloads] = useState<Record<string, { url: string; filename: string; rows: number; sheets: string[] }>>({})
   const [addingSource, setAddingSource] = useState(false)
   const [useDefaultSource, setUseDefaultSource] = useState(false)
@@ -458,6 +459,9 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   }
 
   function validateFileAgainstSlot(slotId: string, fp: Awaited<ReturnType<typeof fingerprintFile>>) {
+    if (fp.fileTotal > 0 || fp.rowCount > 0) {
+      setSlotSummaries(cur => ({ ...cur, [slotId]: { total: fp.fileTotal, rows: fp.rowCount } }))
+    }
     const slotObj = slots.find(s => s.id === slotId)
     const slotLabel = slotObj?.label ?? slotId
     const slotIsStatus = slotLabel.toLowerCase().includes('status')
@@ -529,6 +533,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     if (!picked) {
       setFiles(current => ({ ...current, [slotId]: undefined }))
       setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+      setSlotSummaries(cur => { const next = { ...cur }; delete next[slotId]; return next })
       return
     }
     if (!/\.pdf$/i.test(picked.name)) {
@@ -776,6 +781,9 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                     <td className="upload-file-name">
                       {convertingPdf === slot.id ? 'Mengonversi PDF ke Excel…' : files[slot.id]?.name || savedFile || 'Belum dipilih'}
                       {!files[slot.id] && savedFile && <small>Tersimpan</small>}
+                      {files[slot.id] && slotSummaries[slot.id] && slotSummaries[slot.id].total > 0 && (
+                        <small>Total: {fmt.format(slotSummaries[slot.id].total)} · {fmt.format(slotSummaries[slot.id].rows)} baris</small>
+                      )}
                       {converted && <small>PDF → Excel ({converted.rows} baris · {converted.sheets.join(', ')}) · <a href={converted.url} download={converted.filename}>Unduh .xlsx</a></small>}
                       {slotWarnings[slot.id] && <div className="slot-mismatch-warning" role="alert">
                         <span>⚠️ {slotWarnings[slot.id].message}</span>
