@@ -12,3 +12,8 @@ output/playwright/
 .playwright-cli/
 
 .vercel
+*.xlsx
+*.xls
+~$*.xlsx
+~$*.xls
+Pelatihan Matching PES SE2026/
