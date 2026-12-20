@@ -1103,11 +1103,11 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 .monitoring-table thead tr:first-child th:first-child,
 .monitoring-table tbody th[scope="row"],
 .monitoring-table tfoot th[scope="row"] { position: sticky; left: 0; z-index: 3; }
-.monitoring-table tbody th[scope="row"] { background: var(--surface, #fff); border-right: 1px solid var(--line); }
-.monitoring-table tbody tr:nth-child(even) td { background: rgba(15, 23, 42, .018); }
+.monitoring-table tbody th[scope="row"] { background: #ffffff; border-right: 1px solid var(--line); }
+.monitoring-table tbody tr:nth-child(even) td { background: #f8fafc; }
 .monitoring-table tbody tr:nth-child(even) th[scope="row"] { background: #f8fafc; }
-.monitoring-table tbody tr:hover td,
-.monitoring-table tbody tr:hover th[scope="row"] { background: rgba(14, 116, 144, .055); }
+.monitoring-table tbody tr:hover td { background: #eef6f8; }
+.monitoring-table tbody tr:hover th[scope="row"] { background: #eef6f8; }
 .monitoring-table .region-name small { color: #64748b; font-size: .72rem; font-weight: 500; }
 .monitoring-table .table-group-header { border-left: 2px solid var(--line); text-align: center; font-weight: 800; }
 .monitoring-table .table-group-tint-0 { background: #fef3c7; color: #78350f; }
