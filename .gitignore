@@ -17,3 +17,10 @@ output/playwright/
 ~$*.xlsx
 ~$*.xls
 Pelatihan Matching PES SE2026/
+.agents/
+.agent/
+.gemini/
+.claude/
+.cursor/
+.codex/
+**/SKILL.md
