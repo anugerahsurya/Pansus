@@ -95,6 +95,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
   const [clarifying, setClarifying] = useState(false)
   const [applied, setApplied] = useState<{ slot: string; designed: boolean }>()
   const [convertingPdf, setConvertingPdf] = useState<string>()
+  const [slotWarnings, setSlotWarnings] = useState<Record<string, { message: string; suggestedSlotId?: string; suggestedLabel?: string }>>({})
   const [convertedDownloads, setConvertedDownloads] = useState<Record<string, { url: string; filename: string; rows: number; sheets: string[] }>>({})
   const [addingSource, setAddingSource] = useState(false)
   const [useDefaultSource, setUseDefaultSource] = useState(false)
@@ -369,13 +370,130 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     } catch (failure) { setAiError((failure as Error).message) }
     finally { setBusy(false) }
   }
+  const slotBaselines = (() => {
+    const map: Record<string, { refTotal: number; refMaxRow: number; rowCount: number }> = {}
+    const previewData = detail.preview?.data
+    if (!previewData) return map
+    for (const ds of physical) {
+      const rows = previewData[ds.id]?.rows
+      if (!rows?.length) continue
+      const pubNum = ds.fields.filter(f => f.public && f.enabled !== false && (f.unit === 'count' || f.unit === 'number'))
+      const totalField = pubNum.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label))
+      const rawStatusFields = pubNum.filter(f => !f.formula && !/\btotal\b|\btarget\b|\bdiolah\b|\bpersen\b|\bgap\b/i.test(f.label))
+      let refTotal = 0
+      let refMaxRow = 0
+      for (const r of rows) {
+        let rowVal = totalField ? (Number(r.values[totalField.id]) || 0) : 0
+        if (rowVal <= 0) {
+          rowVal = rawStatusFields.reduce((s, f) => s + (Number(r.values[f.id]) || 0), 0)
+        }
+        refTotal += rowVal
+        if (rowVal > refMaxRow) refMaxRow = rowVal
+      }
+      if (refTotal > 0) map[ds.id] = { refTotal, refMaxRow, rowCount: rows.length }
+    }
+    return map
+  })()
+
+  async function fingerprintFile(file: File) {
+    try {
+      const XLSX = await import('xlsx')
+      const buf = await file.arrayBuffer()
+      const wb = XLSX.read(buf, { sheetRows: 500 })
+      const sheet = wb.Sheets[wb.SheetNames[0]]
+      const rows = sheet ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 }) : []
+      const headerIdx = rows.findIndex(r => Array.isArray(r) && r.filter(c => c != null && String(c).trim() !== '').length >= 2)
+      const hdrRow = headerIdx >= 0 && Array.isArray(rows[headerIdx]) ? rows[headerIdx].map(v => String(v ?? '').trim().toLowerCase()) : []
+      const dataRows = headerIdx >= 0 ? rows.slice(headerIdx + 1) : rows.slice(1)
+      const text = rows.slice(0, 10).map(r => (Array.isArray(r) ? r.join(' ') : '')).join(' ').toLowerCase()
+      const totalColIdx = hdrRow.findIndex(h => /\btotal\b|\btarget\b|\bassignment\b/i.test(h) && !/persen|%/i.test(h))
+      const skipCols = new Set<number>([0])
+      hdrRow.forEach((h, i) => {
+        if (/wilayah|kode|idsls|sls|nama|prov|kab|kec|des|persen|%|rata|avg/i.test(h)) skipCols.add(i)
+      })
+      let fileTotal = 0
+      let fileMaxRow = 0
+      let rowCount = 0
+      for (const r of dataRows) {
+        if (!Array.isArray(r) || r.every(c => c == null || String(c).trim() === '')) continue
+        const firstStr = String(r[0] ?? '').trim().toLowerCase()
+        if (/^(total|jumlah|sumatera barat|provinsi)/i.test(firstStr)) continue
+        rowCount++
+        let rowSum = 0
+        if (totalColIdx >= 0) {
+          rowSum = Number(r[totalColIdx]) || 0
+        } else {
+          for (let i = 0; i < r.length; i++) {
+            if (skipCols.has(i)) continue
+            const num = Number(r[i])
+            if (Number.isFinite(num) && num > 0) rowSum += num
+          }
+        }
+        fileTotal += rowSum
+        if (rowSum > fileMaxRow) fileMaxRow = rowSum
+      }
+      return { file, nameLower: file.name.toLowerCase(), text, fileTotal, fileMaxRow, rowCount }
+    } catch {
+      return { file, nameLower: file.name.toLowerCase(), text: '', fileTotal: 0, fileMaxRow: 0, rowCount: 0 }
+    }
+  }
+
+  function validateFileAgainstSlot(slotId: string, fp: Awaited<ReturnType<typeof fingerprintFile>>) {
+    const base = slotBaselines[slotId]
+    if (!base || fp.fileTotal <= 0 || base.refTotal <= 0) {
+      setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+      return
+    }
+    const curDiff = Math.abs(fp.fileTotal - base.refTotal) / Math.max(fp.fileTotal, base.refTotal, 1)
+    if (curDiff <= 0.25) {
+      setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+      return
+    }
+    let best: { id: string; label: string; diff: number; refTotal: number } | null = null
+    for (const s of slots) {
+      if (s.id === slotId) continue
+      const sb = slotBaselines[s.id]
+      if (!sb || sb.refTotal <= 0) continue
+      const d = Math.abs(fp.fileTotal - sb.refTotal) / Math.max(fp.fileTotal, sb.refTotal, 1)
+      if (!best || d < best.diff) best = { id: s.id, label: s.label, diff: d, refTotal: sb.refTotal }
+    }
+    const slotLabel = slots.find(s => s.id === slotId)?.label ?? slotId
+    if (best && best.diff <= 0.20 && best.diff < curDiff) {
+      setSlotWarnings(cur => ({
+        ...cur,
+        [slotId]: {
+          message: `Total berkas (${fmt.format(fp.fileTotal)}) lebih mendekati "${best!.label}" (${fmt.format(best!.refTotal)}) daripada "${slotLabel}" (${fmt.format(base.refTotal)}). Kemungkinan berkas tertukar.`,
+          suggestedSlotId: best!.id,
+          suggestedLabel: best!.label,
+        },
+      }))
+    } else if (curDiff > 0.35) {
+      setSlotWarnings(cur => ({
+        ...cur,
+        [slotId]: {
+          message: `Total berkas (${fmt.format(fp.fileTotal)}) berbeda cukup jauh dari data sebelumnya untuk "${slotLabel}" (${fmt.format(base.refTotal)}). Pastikan berkas sudah benar.`,
+        },
+      }))
+    } else {
+      setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+    }
+  }
+
   async function handleSlotFile(slotId: string, picked: File | undefined) {
     invalidateCheck()
     if (suggestion?.slot === slotId) setSuggestion(undefined)
     setApplied(undefined); setAiError(''); setError('')
-    if (!picked) { setFiles(current => ({ ...current, [slotId]: undefined })); return }
+    if (!picked) {
+      setFiles(current => ({ ...current, [slotId]: undefined }))
+      setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+      return
+    }
     if (!/\.pdf$/i.test(picked.name)) {
       setFiles(current => ({ ...current, [slotId]: picked }))
+      if (!setup) {
+        const fp = await fingerprintFile(picked)
+        validateFileAgainstSlot(slotId, fp)
+      }
       return
     }
     setConvertingPdf(slotId)
@@ -505,23 +623,8 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                   if (!selected.length) return
                   if (selected.length > slots.length) { setError(`Pilih maksimal ${slots.length} berkas sesuai jumlah sumber.`); return }
 
-                  // Read header + sample cells fingerprint from each file
-                  const XLSX = await import('xlsx')
-                  const fingerprints = await Promise.all(selected.map(async file => {
-                    try {
-                      const buf = await file.arrayBuffer()
-                      const wb = XLSX.read(buf, { sheetRows: 8 })
-                      const sheet = wb.Sheets[wb.SheetNames[0]]
-                      const rows = sheet ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 }) : []
-                      const text = rows.map(r => (Array.isArray(r) ? r.join(' ') : '')).join(' ').toLowerCase()
-                      const flatCells = rows.flatMap(r => Array.isArray(r) ? r : []).map(v => String(v ?? '').trim().toLowerCase())
-                      // Sum numeric values in row 1..6 to distinguish Usaha vs Individu when headers are identical
-                      const numSig = rows.slice(1).reduce<number>((sum, r) => sum + (Array.isArray(r) ? r.slice(1).reduce<number>((s, v) => s + (Number(v) || 0), 0) : 0), 0)
-                      return { file, nameLower: file.name.toLowerCase(), text, flatCells, numSig }
-                    } catch {
-                      return { file, nameLower: file.name.toLowerCase(), text: '', flatCells: [] as string[], numSig: 0 }
-                    }
-                  }))
+                  // Read full sheet fingerprint (headers + total & max row magnitude) from each file
+                  const fingerprints = await Promise.all(selected.map(file => fingerprintFile(file)))
 
                   const scoreSlot = (fp: (typeof fingerprints)[number], slot: (typeof slots)[number]) => {
                     let score = 0
@@ -529,36 +632,42 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                     const ds = physical.find(d => d.id === slot.id)
                     const fieldTokens = ds ? ds.fields.flatMap(f => [f.label, ...f.aliases]).map(t => t.toLowerCase()).filter(Boolean) : []
                     for (const tok of fieldTokens) {
-                      if (fp.text.includes(tok)) score += 12
+                      if (fp.text.includes(tok)) score += 10
                     }
-                    // Domain-specific unique indicators
+                    // Domain-specific unique indicators & filename matching
                     if (labelLower.includes('usaha') || labelLower.includes('rlu')) {
                       if (fp.text.includes('usaha baru berdiri')) score += 60
-                      if (fp.nameLower.includes('usaha') || fp.nameLower.includes('rlu')) score += 35
-                      if (fp.text.includes('anggota keluarga') || fp.text.includes('keluarga baru')) score -= 40
+                      if (fp.nameLower.includes('usaha') || fp.nameLower.includes('rlu')) score += 45
+                      if (fp.text.includes('anggota keluarga') || fp.text.includes('keluarga baru')) score -= 45
                     }
-                    if (labelLower.includes('individu') || labelLower.includes('rli')) {
+                    if (labelLower.includes('individu') || labelLower.includes('rli') || labelLower.includes('rlak')) {
                       if (fp.text.includes('anggota keluarga baru')) score += 60
-                      if (fp.nameLower.includes('individu') || fp.nameLower.includes('rli')) score += 35
-                      if (fp.text.includes('usaha baru') || fp.text.includes('keluarga baru terbentuk')) score -= 40
+                      if (fp.nameLower.includes('individu') || fp.nameLower.includes('rli') || fp.nameLower.includes('rlak')) score += 45
+                      if (fp.text.includes('usaha baru') || fp.text.includes('keluarga baru terbentuk')) score -= 45
                     }
                     if (labelLower.includes('keluarga') || labelLower.includes('rlk')) {
                       if (fp.text.includes('keluarga baru terbentuk')) score += 60
-                      if (fp.nameLower.includes('keluarga') || fp.nameLower.includes('rlk')) score += 35
-                      if (fp.text.includes('rejected by pengawas')) score += 50
-                      if (fp.text.includes('usaha baru') || fp.text.includes('anggota keluarga')) score -= 40
+                      if (fp.nameLower.includes('keluarga') || fp.nameLower.includes('rlk')) score += 45
+                      if (fp.text.includes('usaha baru') || fp.text.includes('anggota keluarga')) score -= 45
                     }
                     const isStatusSlot = labelLower.includes('status')
                     const isStatusFile = fp.text.includes('submitted by pencacah') && !fp.text.includes('data rekon')
                     if (isStatusSlot && isStatusFile) score += 45
                     if (!isStatusSlot && fp.text.includes('data rekon masuk')) score += 45
-                    if (isStatusSlot !== isStatusFile) score -= 35
-                    // Disambiguate Status Usaha vs Status Individu by 1312 row / numeric magnitude if headers are identical
-                    if (isStatusSlot && isStatusFile && !fp.text.includes('rejected')) {
-                      const has1312Indiv = fp.flatCells.includes('2892') || fp.flatCells.includes('2222')
-                      const has1312Usaha = fp.flatCells.includes('2070') || fp.flatCells.includes('243')
-                      if (labelLower.includes('individu') && has1312Indiv) score += 40
-                      if (labelLower.includes('usaha') && has1312Usaha) score += 40
+                    if (isStatusSlot !== isStatusFile) score -= 45
+
+                    // Validasi kesesuaian berdasarkan kedekatan total & angka tertinggi baris terhadap snapshot terakhir slot
+                    const base = slotBaselines[slot.id]
+                    if (base && fp.fileTotal > 0 && base.refTotal > 0) {
+                      const totalDiff = Math.abs(fp.fileTotal - base.refTotal) / Math.max(fp.fileTotal, base.refTotal, 1)
+                      const maxDiff = base.refMaxRow > 0 && fp.fileMaxRow > 0
+                        ? Math.abs(fp.fileMaxRow - base.refMaxRow) / Math.max(fp.fileMaxRow, base.refMaxRow, 1)
+                        : totalDiff
+                      const closeness = (totalDiff * 0.65) + (maxDiff * 0.35)
+                      if (closeness <= 0.05) score += 130
+                      else if (closeness <= 0.15) score += 90
+                      else if (closeness <= 0.30) score += 35
+                      else if (closeness >= 0.45) score -= 75
                     }
                     return score
                   }
@@ -572,15 +681,18 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                   const usedFiles = new Set<number>()
                   const usedSlots = new Set<string>()
                   const matched: Record<string, File> = {}
+                  const matchedFps: Record<string, (typeof fingerprints)[number]> = {}
                   for (const p of pairs) {
                     if (usedFiles.has(p.fpIdx) || usedSlots.has(p.slotId)) continue
                     usedFiles.add(p.fpIdx)
                     usedSlots.add(p.slotId)
                     matched[p.slotId] = fingerprints[p.fpIdx].file
+                    matchedFps[p.slotId] = fingerprints[p.fpIdx]
                   }
                   setFiles(current => ({ ...current, ...matched }))
+                  for (const [sid, fp] of Object.entries(matchedFps)) validateFileAgainstSlot(sid, fp)
                   setError('')
-                  setSuccess(`${Object.keys(matched).length} berkas dikenali otomatis dan dipetakan ke masing-masing sumber.`)
+                  setSuccess(`${Object.keys(matched).length} berkas dikenali otomatis berdasarkan kolom & kesesuaian total nilai.`)
                 }} />
               </label>
               <span className="muted-text">Pilih semua berkas sekaligus (urutan bebas); sistem mencocokkan otomatis berdasarkan isi kolom.</span>
@@ -630,6 +742,23 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                       {convertingPdf === slot.id ? 'Mengonversi PDF ke Excel…' : files[slot.id]?.name || savedFile || 'Belum dipilih'}
                       {!files[slot.id] && savedFile && <small>Tersimpan</small>}
                       {converted && <small>PDF → Excel ({converted.rows} baris · {converted.sheets.join(', ')}) · <a href={converted.url} download={converted.filename}>Unduh .xlsx</a></small>}
+                      {slotWarnings[slot.id] && <div className="slot-mismatch-warning" role="alert">
+                        <span>⚠️ {slotWarnings[slot.id].message}</span>
+                        {slotWarnings[slot.id].suggestedSlotId && files[slot.id] && (
+                          <button type="button" className="text-button" onClick={() => {
+                            const targetId = slotWarnings[slot.id].suggestedSlotId!
+                            const currentFile = files[slot.id]
+                            const otherFile = files[targetId]
+                            setFiles(cur => ({ ...cur, [targetId]: currentFile, [slot.id]: otherFile }))
+                            setSlotWarnings(cur => {
+                              const next = { ...cur }
+                              delete next[slot.id]
+                              delete next[targetId]
+                              return next
+                            })
+                          }}>Pindahkan ke {slotWarnings[slot.id].suggestedLabel}</button>
+                        )}
+                      </div>}
                     </td>
                     <td><label className="button primary input-picker">{files[slot.id] || savedFile ? 'Ganti berkas' : 'Pilih berkas'}<input aria-label={slot.label} type="file" accept={workbook ? '.xlsx,.xls' : tabularFormats} required={!setup && slot.id !== 'sls_detail' && !files[slot.id] && !savedFile} onChange={event => {
                       void handleSlotFile(slot.id, event.target.files?.[0])
