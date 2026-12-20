@@ -406,10 +406,12 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
       const hdrRow = headerIdx >= 0 && Array.isArray(rows[headerIdx]) ? rows[headerIdx].map(v => String(v ?? '').trim().toLowerCase()) : []
       const dataRows = headerIdx >= 0 ? rows.slice(headerIdx + 1) : rows.slice(1)
       const text = rows.slice(0, 10).map(r => (Array.isArray(r) ? r.join(' ') : '')).join(' ').toLowerCase()
-      const totalColIdx = hdrRow.findIndex(h => /\btotal\b|\btarget\b|\bassignment\b/i.test(h) && !/persen|%/i.test(h))
+      const totalColIdx = hdrRow.findIndex(h => /\btotal\b|\btarget\b|\bassignment\b/i.test(h) && !/presentase|persentase|persen|%/i.test(h))
+      const masukIdx = hdrRow.findIndex(h => /data\s*rekon\s*masuk/i.test(h) && !/presentase|persentase|persen|%/i.test(h))
+      const belumIdx = hdrRow.findIndex(h => /data\s*rekon\s*belum\s*masuk/i.test(h) && !/presentase|persentase|persen|%/i.test(h))
       const skipCols = new Set<number>([0])
       hdrRow.forEach((h, i) => {
-        if (/wilayah|kode|idsls|sls|nama|prov|kab|kec|des|persen|%|rata|avg/i.test(h)) skipCols.add(i)
+        if (/wilayah|kode|idsls|sls|nama|operator|prov|kab|kec|des|presentase|persentase|persen|%|rata|avg/i.test(h)) skipCols.add(i)
       })
       let fileTotal = 0
       let fileMaxRow = 0
@@ -422,6 +424,8 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
         let rowSum = 0
         if (totalColIdx >= 0) {
           rowSum = Number(r[totalColIdx]) || 0
+        } else if (masukIdx >= 0 && belumIdx >= 0) {
+          rowSum = (Number(r[masukIdx]) || 0) + (Number(r[belumIdx]) || 0)
         } else {
           for (let i = 0; i < r.length; i++) {
             if (skipCols.has(i)) continue
@@ -438,7 +442,47 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     }
   }
 
+  function detectFileEntity(nameLower: string, text: string): 'usaha' | 'individu' | 'keluarga' | null {
+    if (text.includes('usaha baru berdiri') || /\b(usaha|rlu)\b/i.test(nameLower)) return 'usaha'
+    if (text.includes('anggota keluarga baru') || /anggota[\s_-]*keluarga/i.test(nameLower) || /\b(individu|rli|rlak)\b/i.test(nameLower)) return 'individu'
+    if (text.includes('keluarga baru terbentuk') || /\b(keluarga|rlk)\b/i.test(nameLower)) return 'keluarga'
+    return null
+  }
+
+  function detectSlotEntity(label: string): 'usaha' | 'individu' | 'keluarga' | null {
+    const l = label.toLowerCase()
+    if (l.includes('usaha') || l.includes('rlu')) return 'usaha'
+    if (l.includes('individu') || l.includes('anggota keluarga') || l.includes('rli') || l.includes('rlak')) return 'individu'
+    if (l.includes('keluarga') || l.includes('rlk')) return 'keluarga'
+    return null
+  }
+
   function validateFileAgainstSlot(slotId: string, fp: Awaited<ReturnType<typeof fingerprintFile>>) {
+    const slotObj = slots.find(s => s.id === slotId)
+    const slotLabel = slotObj?.label ?? slotId
+    const slotIsStatus = slotLabel.toLowerCase().includes('status')
+    const fileEntity = detectFileEntity(fp.nameLower, fp.text)
+    const slotEntity = detectSlotEntity(slotLabel)
+
+    // Jika nama/isi file sudah eksplisit cocok dengan entitas slot (mis. Progres Usaha -> Status Usaha), anggap valid
+    if (fileEntity && slotEntity && fileEntity === slotEntity) {
+      setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
+      return
+    }
+    // Jika nama/isi file eksplisit bertentangan dengan entitas slot (mis. Progres Keluarga masuk Status Usaha)
+    if (fileEntity && slotEntity && fileEntity !== slotEntity) {
+      const targetSlot = slots.find(s => s.id !== slotId && s.label.toLowerCase().includes('status') === slotIsStatus && detectSlotEntity(s.label) === fileEntity)
+      setSlotWarnings(cur => ({
+        ...cur,
+        [slotId]: {
+          message: `Berkas "${fp.file.name}" teridentifikasi sebagai ${fileEntity.toUpperCase()}, tidak cocok dengan "${slotLabel}".`,
+          suggestedSlotId: targetSlot?.id,
+          suggestedLabel: targetSlot?.label,
+        },
+      }))
+      return
+    }
+
     const base = slotBaselines[slotId]
     if (!base || fp.fileTotal <= 0 || base.refTotal <= 0) {
       setSlotWarnings(cur => { const next = { ...cur }; delete next[slotId]; return next })
@@ -451,13 +495,12 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
     }
     let best: { id: string; label: string; diff: number; refTotal: number } | null = null
     for (const s of slots) {
-      if (s.id === slotId) continue
+      if (s.id === slotId || s.label.toLowerCase().includes('status') !== slotIsStatus) continue
       const sb = slotBaselines[s.id]
       if (!sb || sb.refTotal <= 0) continue
       const d = Math.abs(fp.fileTotal - sb.refTotal) / Math.max(fp.fileTotal, sb.refTotal, 1)
       if (!best || d < best.diff) best = { id: s.id, label: s.label, diff: d, refTotal: sb.refTotal }
     }
-    const slotLabel = slots.find(s => s.id === slotId)?.label ?? slotId
     if (best && best.diff <= 0.20 && best.diff < curDiff) {
       setSlotWarnings(cur => ({
         ...cur,
@@ -634,40 +677,32 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
                     for (const tok of fieldTokens) {
                       if (fp.text.includes(tok)) score += 10
                     }
-                    // Domain-specific unique indicators & filename matching
-                    if (labelLower.includes('usaha') || labelLower.includes('rlu')) {
-                      if (fp.text.includes('usaha baru berdiri')) score += 60
-                      if (fp.nameLower.includes('usaha') || fp.nameLower.includes('rlu')) score += 45
-                      if (fp.text.includes('anggota keluarga') || fp.text.includes('keluarga baru')) score -= 45
-                    }
-                    if (labelLower.includes('individu') || labelLower.includes('rli') || labelLower.includes('rlak')) {
-                      if (fp.text.includes('anggota keluarga baru')) score += 60
-                      if (fp.nameLower.includes('individu') || fp.nameLower.includes('rli') || fp.nameLower.includes('rlak')) score += 45
-                      if (fp.text.includes('usaha baru') || fp.text.includes('keluarga baru terbentuk')) score -= 45
-                    }
-                    if (labelLower.includes('keluarga') || labelLower.includes('rlk')) {
-                      if (fp.text.includes('keluarga baru terbentuk')) score += 60
-                      if (fp.nameLower.includes('keluarga') || fp.nameLower.includes('rlk')) score += 45
-                      if (fp.text.includes('usaha baru') || fp.text.includes('anggota keluarga')) score -= 45
-                    }
+
                     const isStatusSlot = labelLower.includes('status')
                     const isStatusFile = fp.text.includes('submitted by pencacah') && !fp.text.includes('data rekon')
-                    if (isStatusSlot && isStatusFile) score += 45
-                    if (!isStatusSlot && fp.text.includes('data rekon masuk')) score += 45
-                    if (isStatusSlot !== isStatusFile) score -= 45
+                    if (isStatusSlot && isStatusFile) score += 80
+                    if (!isStatusSlot && fp.text.includes('data rekon masuk')) score += 80
+                    if (isStatusSlot !== isStatusFile) score -= 120
 
-                    // Validasi kesesuaian berdasarkan kedekatan total & angka tertinggi baris terhadap snapshot terakhir slot
-                    const base = slotBaselines[slot.id]
-                    if (base && fp.fileTotal > 0 && base.refTotal > 0) {
-                      const totalDiff = Math.abs(fp.fileTotal - base.refTotal) / Math.max(fp.fileTotal, base.refTotal, 1)
-                      const maxDiff = base.refMaxRow > 0 && fp.fileMaxRow > 0
-                        ? Math.abs(fp.fileMaxRow - base.refMaxRow) / Math.max(fp.fileMaxRow, base.refMaxRow, 1)
-                        : totalDiff
-                      const closeness = (totalDiff * 0.65) + (maxDiff * 0.35)
-                      if (closeness <= 0.05) score += 130
-                      else if (closeness <= 0.15) score += 90
-                      else if (closeness <= 0.30) score += 35
-                      else if (closeness >= 0.45) score -= 75
+                    // Prioritas 1: Pencocokan eksplisit entitas (Usaha / Anggota Keluarga=Individu / Keluarga) dari nama file & kolom khas
+                    const fileEntity = detectFileEntity(fp.nameLower, fp.text)
+                    const slotEntity = detectSlotEntity(slot.label)
+                    if (fileEntity && slotEntity) {
+                      score += fileEntity === slotEntity ? 220 : -220
+                    } else {
+                      // Prioritas 2 (jika nama file generik & kolom sama): kedekatan total & angka tertinggi baris terhadap snapshot terakhir
+                      const base = slotBaselines[slot.id]
+                      if (base && fp.fileTotal > 0 && base.refTotal > 0) {
+                        const totalDiff = Math.abs(fp.fileTotal - base.refTotal) / Math.max(fp.fileTotal, base.refTotal, 1)
+                        const maxDiff = base.refMaxRow > 0 && fp.fileMaxRow > 0
+                          ? Math.abs(fp.fileMaxRow - base.refMaxRow) / Math.max(fp.fileMaxRow, base.refMaxRow, 1)
+                          : totalDiff
+                        const closeness = (totalDiff * 0.65) + (maxDiff * 0.35)
+                        if (closeness <= 0.05) score += 130
+                        else if (closeness <= 0.15) score += 90
+                        else if (closeness <= 0.30) score += 35
+                        else if (closeness >= 0.45) score -= 75
+                      }
                     }
                     return score
                   }
