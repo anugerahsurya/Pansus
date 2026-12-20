@@ -373,14 +373,25 @@ export class Monitoring {
   }
   private addSnapshot(db: Records, dashboard: Dashboard, condition: Condition, data: SnapshotData, fileHash: string, demo: boolean, collection?: CollectionReport[]) {
     const grains = Object.fromEntries(dashboard.draft.datasets.map(dataset => [dataset.id, dataset.grain]))
-    const existingSameDay = !demo
-      ? dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).find(item => item && !item.demo && item.date === condition.date)
-      : undefined
+    const sameDaySnapshots = !demo
+      ? dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).filter((item): item is Snapshot => Boolean(item && !item.demo && item.date === condition.date))
+      : []
+    const existingSameDay = sameDaySnapshots.sort((a, b) => b.revision - a.revision || byCondition(b, a))[0]
     const snapshot: Snapshot = existingSameDay
       ? { ...existingSameDay, ...condition, data, compressedData: undefined, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
       : { id: randomUUID(), ...condition, data, collection, hash: fileHash, demo, createdAt: now(), revision: ++dashboard.activityRevision, signature: datasetSignature(dashboard.draft), grains }
     db.put(snapshotKey(dashboard, snapshot.id), snapshot)
-    if (!existingSameDay) dashboard.snapshotIds.push(snapshot.id)
+    if (!existingSameDay) {
+      dashboard.snapshotIds.push(snapshot.id)
+    } else if (sameDaySnapshots.length > 1) {
+      const duplicateIds = new Set(sameDaySnapshots.filter(s => s.id !== snapshot.id).map(s => s.id))
+      dashboard.snapshotIds = dashboard.snapshotIds.filter(id => !duplicateIds.has(id))
+      for (const dup of sameDaySnapshots) {
+        if (dup.id !== snapshot.id) {
+          db.put(snapshotKey(dashboard, dup.id), { ...dup, ...condition, data, compressedData: undefined, collection, hash: fileHash, revision: snapshot.revision, signature: snapshot.signature, grains })
+        }
+      }
+    }
     dashboard.dormant = false
     dashboard.wokenAt = wibToday()
     // Compress snapshots older than 2 days (keeping the 2 newest uncompressed for fast hot reads).
@@ -440,7 +451,7 @@ export class Monitoring {
     const snapshot = inflateSnapshot(rawSnapshot)
     const previous = previousDay(snapshot.date)
     const isEarlier = (item: Snapshot) => item.id !== snapshot.id && item.demo === snapshot.demo && (!definition.baselineFrom || item.date >= definition.baselineFrom) && (byCondition(item, snapshot) < 0 || (byCondition(item, snapshot) === 0 && item.revision < snapshot.revision))
-    const sortDesc = (items: Snapshot[]) => [...items].sort((a, b) => byCondition(b, a) || b.revision - a.revision)
+    const sortDesc = (items: Snapshot[]) => [...items].sort((a, b) => b.date.localeCompare(a.date) || b.revision - a.revision || byCondition(b, a))
     const pickFrom = (items: Snapshot[], allowSameDay: boolean): Snapshot | undefined => {
       const sorted = sortDesc(items.filter(isEarlier))
       const prevDay = sorted.filter(item => item.date === previous)
@@ -457,7 +468,9 @@ export class Monitoring {
     let baseline: Snapshot | undefined
     if (release) {
       const releaseSnapshots = history.filter(item => item.id !== release.id).map(item => db.get<Snapshot>(snapshotKey(dashboard, item.snapshotId))).filter((item): item is Snapshot => Boolean(item))
-      baseline = pickFrom(releaseSnapshots, false)
+      const combined = new Map<string, Snapshot>()
+      for (const s of [...releaseSnapshots, ...allSnapshots]) combined.set(s.id, s)
+      baseline = pickFrom([...combined.values()], false)
         ?? pickFrom(allSnapshots, false)
         ?? pickFrom(releaseSnapshots, true)
         ?? pickFrom(allSnapshots, true)
