@@ -8,6 +8,7 @@ import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
 import { Select } from './select'
 import { ReaderAssignmentDetails } from './assignment-details'
 import { RecordsReader } from './records'
+import { PasswordInput } from './password-input'
 
 export function Reader({ demo = false }: { demo?: boolean }) {
   const { user } = useAuth()
@@ -206,7 +207,7 @@ export function Login() {
     <div className="panel login-panel"><span className="metric-icon"><ClipboardList size={22} /></span><h1>Masuk ke portal</h1><p>Gunakan akun pengelola, operator data, atau pembaca undangan.</p>
       {error && <Alert>{error}</Alert>}
       <form className="form-stack" onSubmit={submit}><label>Email<input type="email" name="email" autoComplete="username" required maxLength={100} placeholder="nama@bps.go.id" /></label>
-      <label>Kata sandi<input type="password" name="password" autoComplete="current-password" required maxLength={200} /></label><button className="button primary" disabled={busy}>{busy ? 'Memeriksa…' : 'Masuk'} <ArrowRight size={17} /></button></form>
+      <label>Kata sandi<PasswordInput name="password" autoComplete="current-password" required maxLength={200} /></label><button className="button primary" disabled={busy}>{busy ? 'Memeriksa…' : 'Masuk'} <ArrowRight size={17} /></button></form>
     </div>
   </div>
 }

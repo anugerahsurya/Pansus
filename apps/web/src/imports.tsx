@@ -10,6 +10,7 @@ import { Alert } from './common'
 import { Select } from './select'
 import { SourceWorkbench } from './source-workbench'
 import { InitialSetup, type InitialSetupPreview } from './initial-setup'
+import { PasswordInput } from './password-input'
 
 const tabularFormats = '.csv,.tsv,.xlsx,.xls,.json,.pdf'
 const csvUnits = { count: 'Hitungan', number: 'Angka', percent: 'Persen', category: 'Kategori', datetime: 'Tanggal & jam' }
@@ -968,7 +969,7 @@ export function UploadPanel({ setup, dataLabel, detail, onUpdate, draftPending, 
         <p><Info size={16} /> Masukkan kata sandi untuk menerapkan kondisi {conditionDate(job.date)} · {job.time} WIB.</p>
         <p className="muted-text">{Object.values(job.files).join(', ')}</p>
         {job.warnings.length > 0 && <label>Alasan menerima peringatan<input name="reason" required minLength={3} maxLength={300} /></label>}
-        <label>Kata sandi konfirmasi<input type="password" name="password" autoComplete="current-password" required maxLength={200} /></label>
+        <label>Kata sandi konfirmasi<PasswordInput name="password" autoComplete="current-password" required maxLength={200} /></label>
         <button className="button primary" disabled={busy || draftPending}>{busy ? 'Menerapkan…' : 'Terapkan hasil unggahan'}</button>
       </form>}
     </section>}

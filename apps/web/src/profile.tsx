@@ -7,6 +7,7 @@ import { api } from './api'
 import { Avatar } from './avatar'
 import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
 import { Select } from './select'
+import { PasswordInput } from './password-input'
 
 function RoleBadge({ role }: { role: Role }) {
   return <span className="role-badge" data-role={role}>{roleLabels[role]}</span>
@@ -97,9 +98,9 @@ function ProfileForm({ user }: { user: Account }) {
         <div className="panel-heading"><KeyRound size={19} aria-hidden="true" /><div><h2>Ubah kata sandi</h2><p>Gunakan sedikitnya 12 karakter.</p></div></div>
         <form className="form-stack" onSubmit={password}>
           {notice('password')}
-          <label>Kata sandi saat ini<input type="password" name="currentPassword" autoComplete="current-password" maxLength={200} required /></label>
-          <label>Kata sandi baru<input type="password" name="newPassword" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
-          <label>Ulangi kata sandi baru<input type="password" name="confirmation" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
+          <label>Kata sandi saat ini<PasswordInput name="currentPassword" autoComplete="current-password" maxLength={200} required /></label>
+          <label>Kata sandi baru<PasswordInput name="newPassword" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
+          <label>Ulangi kata sandi baru<PasswordInput name="confirmation" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
           <button className="button primary" disabled={Boolean(working)}>Perbarui kata sandi</button>
         </form>
       </section>
@@ -135,7 +136,7 @@ function GeminiSettingsCard() {
       <div><small>Total analisis</small><b>{settings.calls} kali{settings.lastModel ? ` · ${settings.lastModel}` : ''}</b></div>
     </div>}
     <form className="form-stack" onSubmit={event => { event.preventDefault(); if (apiKey.trim()) void save(apiKey.trim()) }}>
-      <label>Kunci API Gemini (Google AI Studio)<input type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="AIza..." maxLength={256} autoComplete="off" /></label>
+      <label>Kunci API Gemini (Google AI Studio)<PasswordInput value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="AIza..." maxLength={256} autoComplete="off" /></label>
       <div className="actions">
         <button type="submit" className="button primary" disabled={busy || !apiKey.trim()}>{busy ? 'Menyimpan…' : 'Simpan & uji koneksi'}</button>
         {settings?.source === 'web' && <button type="button" className="button subtle" disabled={busy} onClick={() => void save(null)}>Hapus kunci web</button>}
@@ -214,7 +215,7 @@ function MemberDirectory({ user }: { user: Account }) {
           <label>Role<Select name="role" ariaLabel="Role" value={newRole} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setNewRole(value as MemberRole)} /></label>
           {needsRegion ? <label>Kabupaten/kota<Select name="region" ariaLabel="Kabupaten/kota" value={region} placeholder="Pilih kabupaten/kota" options={regionOptions} onChange={setRegion} /></label>
             : <div className="member-form-note"><span>Wilayah</span><p>{user.role === 'kabadmin' ? `Terikat ke ${regionLabel(user.region)}` : 'Tidak terikat wilayah'}</p></div>}
-          <label>Kata sandi awal<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /><small className="muted-text">Minimal 12 karakter.</small></label>
+          <label>Kata sandi awal<PasswordInput name="password" autoComplete="new-password" minLength={12} maxLength={200} required /><small className="muted-text">Minimal 12 karakter.</small></label>
           <div className="member-form-actions"><button className="button primary" disabled={saving || loading}>Tambah pengguna</button></div>
         </form>
       </section>}

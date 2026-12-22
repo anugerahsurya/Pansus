@@ -298,7 +298,7 @@ svg { flex-shrink: 0; }
 .assignment-details table { text-align: left; }
 .assignment-details tbody th { min-width: 175px; }
 table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: .78rem; text-align: left; font-variant-numeric: tabular-nums; }
-th, td { padding: 10px 14px; white-space: nowrap; }
+th, td { padding: 10px 14px; }
 tbody th:first-child, thead tr:first-child th:first-child, tfoot th:first-child { text-align: left; min-width: 220px; position: sticky; left: 0; background: var(--paper); z-index: 1; }
 tbody th:first-child { background: var(--row-bg, var(--paper)); }
 thead { background: var(--report-tint, var(--wash)); color: var(--report-deep, var(--secondary-ink)); }
@@ -1288,7 +1288,7 @@ tr.is-alarming > * { background: var(--negative-bg); }
 .select-trigger:not(:disabled):hover { border-color: color-mix(in srgb, var(--brand) 45%, var(--control-line)); }
 .select-trigger[aria-expanded='true'] { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 14%, transparent); }
 .select-trigger[data-placeholder] .select-value { color: var(--muted); }
-.select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-value { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .select-chevron { flex: none; color: var(--muted); transition: transform .15s; }
 .select-trigger[aria-expanded='true'] .select-chevron { transform: rotate(180deg); color: var(--brand); }
 .select-popover { position: fixed; z-index: 1000; display: flex; flex-direction: column; overflow: hidden; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); box-shadow: 0 12px 32px -8px rgba(16, 24, 40, .22), 0 2px 6px rgba(16, 24, 40, .06); animation: select-in .12s ease-out; }
@@ -1368,3 +1368,25 @@ details[open] > summary:not(.button, .initial-summary)::before { transform: rota
 
 .studio-directory th.check-col, .studio-directory td.check-col { width: 52px; min-width: 52px; max-width: 52px; padding-inline: 14px; text-align: center; }
 .studio-directory thead tr:first-child th.check-col:first-child { min-width: 52px; position: static; }
+
+/* Teks panjang membungkus, bukan menumpuk atau terpotong. */
+body { overflow-wrap: break-word; }
+:where(h1, h2, h3, h4, p, li, dt, dd, label, legend, summary, small, figcaption, blockquote, code) { overflow-wrap: anywhere; }
+td, th { white-space: normal; overflow-wrap: break-word; word-break: normal; }
+:where(td, th):where(:not(.num)) { max-width: 36rem; }
+th.num, td.num, td.rl-col-left, td.rl-col-center, td.rl-col-num, th.rl-col-left, th.rl-col-center, th.rl-col-num { white-space: nowrap; }
+span:is(.tag, .pill, .role-badge, .category-badge, .map-detail-badge, .slug-prefix), :is(.tag, .pill, .role-badge, .category-badge, .map-detail-badge, .slug-prefix) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.stacked-identity small { white-space: normal; overflow: visible; text-overflow: clip; max-width: none; }
+.schema-samples { overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.record-count, .region-name { white-space: normal; }
+:where(.panel-heading, .page-heading, .area-title, .studio-list-name, .records-toolbar, .record-head, .role-guide-head, .initial-summary, .result-card summary) > * { min-width: 0; }
+:where(.page-heading, .area-title, .panel-heading) { flex-wrap: wrap; }
+.select-trigger { height: auto; }
+
+/* Tombol lihat kata sandi. */
+.password-field { position: relative; display: block; min-width: 0; }
+.password-field input { width: 100%; padding-inline-end: 46px !important; }
+.password-toggle { position: absolute; inset-block: 0; inset-inline-end: 2px; display: grid; place-items: center; width: 44px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.password-toggle:hover { color: var(--brand); }
+.password-toggle[aria-pressed='true'] { color: var(--brand); }
+.password-toggle:focus-visible { outline-offset: -3px; }

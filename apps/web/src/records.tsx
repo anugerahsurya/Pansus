@@ -10,6 +10,7 @@ import { roleLabels, type Role } from '../../../packages/contracts/accounts'
 import { api, conditionDate, currentWib, dateTime, fmt, type DashboardDetail } from './api'
 import { Alert, Loading, useAuth, useData } from './common'
 import { Select } from './select'
+import { PasswordInput } from './password-input'
 
 const unitLabel = (unit: Pick<RecordUnit, 'subdistrict' | 'village' | 'name' | 'code'>) => [unit.subdistrict, unit.village, unit.name].filter(Boolean).join(' · ') || unit.code
 const display = (value: RecordCard['fields'][number]['value']) => value === null || value === '' ? '—' : typeof value === 'number' ? fmt.format(value) : value
@@ -22,26 +23,59 @@ function sendEvent(id: string, action: AccessAction, detail?: Record<string, str
   void api(`/dashboards/${id}/access-events`, 'POST', { action, detail }).catch(() => {})
 }
 
-// Browsers cannot block screenshots. Known shortcuts and printing are recorded and answered with a reminder.
+// Browsers cannot block screenshots, and Windows swallows Win+Shift+S and (on Windows 11) Print Screen
+// before the page sees them. What does reach the page: the Win/Shift keydowns, and the window losing focus
+// when the snipping overlay opens while the pointer is still over the page. Those signals are recorded.
 function useScreenGuard(id: string, onDetect: (kind: string) => void) {
   useEffect(() => {
-    const report = (action: AccessAction, kind: string) => { sendEvent(id, action, { kind }); onDetect(kind) }
-    const keyup = (event: KeyboardEvent) => { if (event.key === 'PrintScreen') report('screenshot_key', 'Tombol Print Screen') }
-    const keydown = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase()
-      if (event.metaKey && event.shiftKey && ['3', '4', '5', 's'].includes(key)) report('screenshot_key', `Pintasan ${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Win'}+Shift+${key.toUpperCase()}`)
-      else if ((event.ctrlKey || event.metaKey) && key === 'p') report('print', 'Pintasan cetak')
+    let reportedAt = 0
+    const report = (action: AccessAction, kind: string) => {
+      const now = Date.now()
+      if (now - reportedAt < 4000) return
+      reportedAt = now
+      sendEvent(id, action, { kind })
+      onDetect(kind)
     }
+    const mac = /mac|iphone|ipad/i.test(navigator.userAgent)
+    const command = mac ? 'Cmd' : 'Win'
+    let pointerInside = true, lastKey = '', lastKeyAt = 0, metaAt = 0
+    const keydown = (event: KeyboardEvent) => {
+      const key = event.key
+      const lower = key.toLowerCase()
+      lastKey = key; lastKeyAt = Date.now()
+      if (key === 'Meta' || key === 'OS') metaAt = lastKeyAt
+      if (key === 'PrintScreen' || event.code === 'PrintScreen') report('screenshot_key', 'Tombol Print Screen')
+      else if ((key === 'Shift' && event.metaKey) || ((key === 'Meta' || key === 'OS') && event.shiftKey)) report('screenshot_key', `Pintasan ${command}+Shift (tangkap layar)`)
+      else if (event.metaKey && event.shiftKey && ['3', '4', '5', 's'].includes(lower)) report('screenshot_key', `Pintasan ${command}+Shift+${lower.toUpperCase()}`)
+      else if ((event.ctrlKey || event.metaKey) && lower === 'p') report('print', 'Pintasan cetak')
+    }
+    const keyup = (event: KeyboardEvent) => { if (event.key === 'PrintScreen' || event.code === 'PrintScreen') report('screenshot_key', 'Tombol Print Screen') }
+    const blur = () => {
+      if (document.visibilityState !== 'visible' || !pointerInside) return
+      const since = Date.now() - lastKeyAt
+      if (Date.now() - metaAt < 2000) report('screenshot_key', `Pintasan tombol ${command} (Snipping Tool/Game Bar)`)
+      else if (since > 1200 || lastKey === 'PrintScreen') report('screenshot_key', 'Dugaan tangkap layar (Print Screen/Snipping Tool)')
+    }
+    const enter = () => { pointerInside = true }
+    const leave = () => { pointerInside = false }
     const print = () => report('print', 'Dialog cetak')
     let copied = 0
     const copy = () => { if (Date.now() - copied > 10_000) { copied = Date.now(); sendEvent(id, 'copy', { kind: 'Salin teks' }) } }
-    window.addEventListener('keyup', keyup)
-    window.addEventListener('keydown', keydown)
+    window.addEventListener('keyup', keyup, true)
+    window.addEventListener('keydown', keydown, true)
+    window.addEventListener('blur', blur)
+    document.documentElement.addEventListener('pointerenter', enter)
+    document.documentElement.addEventListener('pointermove', enter, { passive: true })
+    document.documentElement.addEventListener('pointerleave', leave)
     window.addEventListener('beforeprint', print)
     document.addEventListener('copy', copy)
     return () => {
-      window.removeEventListener('keyup', keyup)
-      window.removeEventListener('keydown', keydown)
+      window.removeEventListener('keyup', keyup, true)
+      window.removeEventListener('keydown', keydown, true)
+      window.removeEventListener('blur', blur)
+      document.documentElement.removeEventListener('pointerenter', enter)
+      document.documentElement.removeEventListener('pointermove', enter)
+      document.documentElement.removeEventListener('pointerleave', leave)
       window.removeEventListener('beforeprint', print)
       document.removeEventListener('copy', copy)
     }
@@ -328,7 +362,7 @@ export function RecordsSetup({ detail, reload }: { detail: DashboardDetail; relo
       <div className="form-grid">
         <label>Tanggal kondisi<input type="date" name="date" required defaultValue={today} /></label>
         <label>Jam kondisi (WIB)<input type="time" name="time" required defaultValue={now} /></label>
-        <label>Kata sandi akun<input type="password" name="password" required autoComplete="current-password" maxLength={200} /></label>
+        <label>Kata sandi akun<PasswordInput name="password" required autoComplete="current-password" maxLength={200} /></label>
       </div>
       <div className="actions"><button className="button primary" disabled={working}>{working ? 'Menyimpan…' : 'Simpan data rincian'}</button>
         <button type="button" className="button subtle" disabled={working} onClick={() => { setInspection(undefined); setSchema(undefined); setFile(undefined) }}>Batal</button></div>
@@ -427,8 +461,8 @@ export function AllocationPanel({ detail }: { detail: DashboardDetail }) {
         </table></div>
         {review.rows.length > 40 && <button type="button" className="text-button" onClick={() => setShowAll(!showAll)}>{showAll ? 'Tampilkan 40 baris pertama' : `Tampilkan semua ${review.rows.length} baris`}</button>}
         <div className="form-grid">
-          {missing.length > 0 && <label>Kata sandi awal untuk {missing.length} akun petugas baru<input type="password" name="newPassword" minLength={12} maxLength={200} autoComplete="new-password" placeholder="Kosongkan jika akun dibuat nanti" /></label>}
-          <label>Kata sandi akun Anda<input type="password" name="password" required maxLength={200} autoComplete="current-password" /></label>
+          {missing.length > 0 && <label>Kata sandi awal untuk {missing.length} akun petugas baru<PasswordInput name="newPassword" minLength={12} maxLength={200} autoComplete="new-password" placeholder="Kosongkan jika akun dibuat nanti" /></label>}
+          <label>Kata sandi akun Anda<PasswordInput name="password" required maxLength={200} autoComplete="current-password" /></label>
         </div>
         <div className="actions"><button className="button primary" disabled={working}>{working ? 'Menyimpan…' : 'Simpan alokasi'}</button>
           <button type="button" className="button subtle" onClick={() => { setReview(undefined); setFile(undefined) }}>Batal</button></div>
