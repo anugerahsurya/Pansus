@@ -349,7 +349,7 @@ class AppsScriptStore implements Store {
 }
 
 export async function openStore({ serverless = false } = {}): Promise<Store> {
-  const pgUri = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SUPABASE_DB_URL
+  const pgUri = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL
   if (pgUri) {
     const pool = new Pool({
       connectionString: pgUri,
