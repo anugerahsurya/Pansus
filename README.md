@@ -102,7 +102,7 @@ Pengelolaan dashboard bisa diserahkan dari tab **Terbitkan & akses** kepada akun
 
 **Alokasi petugas.** Unggah tabel alokasi (XLSX/CSV), lalu cocokkan kolom Sub-SLS atau kecamatan/desa/SLS, nama, dan email. Tinjauan menampilkan setiap baris, Sub-SLS yang ditemukan, dan status akun. Akun petugas yang belum ada dibuat sekaligus dengan sandi awal yang sama.
 
-**Keamanan.** Data hanya dapat dibuka oleh akun yang masuk (akses tautan publik ditolak). Pembatasan Sub-SLS dan penyamaran NIK/No. KK dilakukan di server; petugas hanya menemukan NIK lewat nomor lengkap. Setiap tampilan, pencarian (angka disamarkan), pembukaan rincian, persetujuan pemberitahuan, cetak, salin, dan tombol tangkapan layar di keyboard dicatat di **Log akses**. Tangkapan layar dari HP atau alat di luar browser tidak dapat dideteksi; watermark email dan waktu pada layar menjadi penandanya.
+**Keamanan.** Data hanya dapat dibuka oleh akun yang masuk (akses tautan publik ditolak). Pembatasan Sub-SLS dan penyamaran NIK/No. KK dilakukan di server; petugas hanya menemukan NIK lewat nomor lengkap. Setiap tampilan, pencarian (angka disamarkan), pembukaan rincian, persetujuan pemberitahuan, cetak, salin, dan tombol tangkapan layar di keyboard dicatat di **Log akses**. Di Windows, Win+Shift dan hilangnya fokus jendela saat penunjuk masih di halaman (Snipping Tool/Print Screen) juga dicatat sebagai dugaan tangkap layar. Tangkapan layar dari HP atau alat di luar browser tidak dapat dideteksi.
 
 **Batas berkas.** Workbook data rincian hingga 20 MB pada server sendiri. Di Vercel, batas body fungsi adalah 4,5 MB.
 

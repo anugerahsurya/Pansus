@@ -20,8 +20,8 @@ const memberColumns = [
   { key: 'region', label: 'Wilayah' },
 ] as const
 const regionNames = new Map<string, string>(sumbar)
-const regionOptions = sumbar.map(([code, name]) => ({ value: code, label: `${code} · ${name}` }))
-const regionLabel = (code?: string) => code ? `${code} · ${regionNames.get(code) ?? ''}` : '—'
+const regionOptions = sumbar.map(([code, name]) => ({ value: code, label: name }))
+const regionLabel = (code?: string) => code ? regionNames.get(code) ?? code : '—'
 type MemberColumn = typeof memberColumns[number]['key']
 const memberCollator = new Intl.Collator('id-ID', { sensitivity: 'base', numeric: true })
 const memberValue = (member: Account, key: MemberColumn) => key === 'role' ? roleLabels[member.role] : key === 'region' ? member.region ?? '' : member[key]
@@ -259,7 +259,7 @@ function MemberDirectory({ user }: { user: Account }) {
             <th scope="row"><span className="member-name"><Avatar number={member.avatar} size={28} /><span>{member.name}</span></span></th>
             <td className="member-email">{member.email}</td>
             <td><RoleBadge role={member.role} /></td>
-            <td>{regionLabel(member.region)}</td>
+            <td>{member.region ? <span className="region-badge" title={`Kode ${member.region}`}>{regionLabel(member.region)}</span> : <span className="muted-text">—</span>}</td>
             {manageRoles && <td>{member.role !== 'developer' ?
               <form className="member-role" key={member.role} onSubmit={event => {
                 event.preventDefault()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronDown, Search, ShieldAlert, Upload, UserRoundCheck, X } from 'lucide-react'
+import { ChevronDown, MapPin, Search, ShieldAlert, Upload, UserRoundCheck, X } from 'lucide-react'
 import { categoryTone } from '../../../packages/widgets/index'
 import {
   accessActionLabels, allocationRoleLabels, allocationRoles, recordFieldTypeLabels, recordFieldTypes,
@@ -38,7 +38,7 @@ function useScreenGuard(id: string, onDetect: (kind: string) => void) {
     }
     const mac = /mac|iphone|ipad/i.test(navigator.userAgent)
     const command = mac ? 'Cmd' : 'Win'
-    let pointerInside = true, lastKey = '', lastKeyAt = 0, metaAt = 0
+    let pointerInside = true, lastKey = '', lastKeyAt = 0, metaAt = 0, pressedAt = 0
     const keydown = (event: KeyboardEvent) => {
       const key = event.key
       const lower = key.toLowerCase()
@@ -50,12 +50,17 @@ function useScreenGuard(id: string, onDetect: (kind: string) => void) {
       else if ((event.ctrlKey || event.metaKey) && lower === 'p') report('print', 'Pintasan cetak')
     }
     const keyup = (event: KeyboardEvent) => { if (event.key === 'PrintScreen' || event.code === 'PrintScreen') report('screenshot_key', 'Tombol Print Screen') }
+    // Clicking a link that opens a new tab also blurs the window; that is not a capture.
     const blur = () => {
-      if (document.visibilityState !== 'visible' || !pointerInside) return
-      const since = Date.now() - lastKeyAt
-      if (Date.now() - metaAt < 2000) report('screenshot_key', `Pintasan tombol ${command} (Snipping Tool/Game Bar)`)
-      else if (since > 1200 || lastKey === 'PrintScreen') report('screenshot_key', 'Dugaan tangkap layar (Print Screen/Snipping Tool)')
+      const at = Date.now()
+      if (at - pressedAt < 1500) return
+      window.setTimeout(() => {
+        if (document.visibilityState !== 'visible' || !pointerInside || document.hasFocus()) return
+        if (at - metaAt < 2000) report('screenshot_key', `Pintasan tombol ${command} (Snipping Tool/Game Bar)`)
+        else if (at - lastKeyAt > 1200 || lastKey === 'PrintScreen') report('screenshot_key', 'Dugaan tangkap layar (Print Screen/Snipping Tool)')
+      }, 150)
     }
+    const press = () => { pressedAt = Date.now() }
     const enter = () => { pointerInside = true }
     const leave = () => { pointerInside = false }
     const print = () => report('print', 'Dialog cetak')
@@ -64,6 +69,7 @@ function useScreenGuard(id: string, onDetect: (kind: string) => void) {
     window.addEventListener('keyup', keyup, true)
     window.addEventListener('keydown', keydown, true)
     window.addEventListener('blur', blur)
+    window.addEventListener('pointerdown', press, true)
     document.documentElement.addEventListener('pointerenter', enter)
     document.documentElement.addEventListener('pointermove', enter, { passive: true })
     document.documentElement.addEventListener('pointerleave', leave)
@@ -73,6 +79,7 @@ function useScreenGuard(id: string, onDetect: (kind: string) => void) {
       window.removeEventListener('keyup', keyup, true)
       window.removeEventListener('keydown', keydown, true)
       window.removeEventListener('blur', blur)
+      window.removeEventListener('pointerdown', press, true)
       document.documentElement.removeEventListener('pointerenter', enter)
       document.documentElement.removeEventListener('pointermove', enter)
       document.documentElement.removeEventListener('pointerleave', leave)
@@ -82,9 +89,6 @@ function useScreenGuard(id: string, onDetect: (kind: string) => void) {
   }, [id, onDetect])
 }
 
-function Watermark({ text }: { text: string }) {
-  return <div className="watermark" aria-hidden="true">{Array.from({ length: 40 }, (_, index) => <span key={index}>{text}</span>)}</div>
-}
 
 export function RecordsReader({ id, heading }: { id: string; heading?: ReactNode }) {
   const { user } = useAuth()
@@ -137,7 +141,6 @@ export function RecordsReader({ id, heading }: { id: string; heading?: ReactNode
     opened.current.add(key)
     sendEvent(id, 'open_record', { entity: row.entity, key: row.key })
   }
-  const [stamp] = useState(() => currentWib().join(' '))
   const activeFilters = Object.values(filters).filter(Boolean).length + (unit ? 1 : 0) + (search ? 1 : 0)
   const unitsByArea = useMemo(() => (data?.units ?? []).toSorted((a, b) => unitLabel(a).localeCompare(unitLabel(b), 'id-ID')), [data?.units])
 
@@ -145,7 +148,6 @@ export function RecordsReader({ id, heading }: { id: string; heading?: ReactNode
   if (overview.error) return <div className="panel state-panel"><h2>Data rincian belum dapat dibuka</h2><p>{overview.error}</p><button type="button" className="button" onClick={overview.reload}>Coba lagi</button></div>
   if (!data) return null
   return <div className="records-view">
-    {masked && user && <Watermark text={`${user.email} · ${stamp} WIB`} />}
     <header className="records-header">
       <div className="records-heading">
         {heading ?? <h1>{data.title}</h1>}
@@ -211,13 +213,35 @@ export function RecordsReader({ id, heading }: { id: string; heading?: ReactNode
   </div>
 }
 
+// "lat, long" in any text column, optionally wrapped in quotes as exported spreadsheets often do.
+function coordinates(value: RecordCard['fields'][number]['value']) {
+  if (typeof value !== 'string') return null
+  const match = value.trim().replace(/^['"`]+|['"`]+$/g, '').match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)$/)
+  if (!match) return null
+  const lat = Number(match[1]), lng = Number(match[2])
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null
+  return { lat: match[1], lng: match[2] }
+}
+
+function Coordinates({ lat, lng }: { lat: string; lng: string }) {
+  return <span className="coordinate-value">
+    <span>{lat}, {lng}</span>
+    <a className="button subtle maps-link" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`} target="_blank" rel="noopener noreferrer"
+      aria-label={`Buka koordinat ${lat}, ${lng} di Google Maps`}><MapPin size={15} aria-hidden="true" /> Buka di Google Maps</a>
+  </span>
+}
+
 function Facts({ fields }: { fields: RecordCard['fields'] }) {
   if (!fields.length) return null
-  return <dl className="record-facts">{fields.map(field => <div key={field.label}>
-    <dt>{field.label}</dt>
-    <dd>{field.type === 'category' && field.value !== null && field.value !== '' ? <Badge value={String(field.value)} />
-      : field.type === 'masked' ? <span className="masked-value">{display(field.value)}</span> : display(field.value)}</dd>
-  </div>)}</dl>
+  return <dl className="record-facts">{fields.map(field => {
+    const point = field.type === 'text' ? coordinates(field.value) : null
+    return <div key={field.label} className={point ? 'is-coordinate' : undefined}>
+      <dt>{field.label}</dt>
+      <dd>{field.type === 'category' && field.value !== null && field.value !== '' ? <Badge value={String(field.value)} />
+        : field.type === 'masked' ? <span className="masked-value">{display(field.value)}</span>
+        : point ? <Coordinates {...point} /> : display(field.value)}</dd>
+    </div>
+  })}</dl>
 }
 
 function linkSummary(row: RecordCard) {

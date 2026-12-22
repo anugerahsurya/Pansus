@@ -188,7 +188,13 @@ export class RecordsService {
       // Masked numbers only match on the full value, so partial guesses cannot reveal digits.
       const identities = masked.flatMap(column => text(row.v[column] ?? null).split(/[,;|]/).map(part => part.replace(/\D/g, '')))
       return terms.every(term => haystack.includes(term) || (term.replace(/\D/g, '').length >= 8 && identities.some(digits => scope.manage ? digits.includes(term.replace(/\D/g, '')) : digits === term.replace(/\D/g, ''))))
-    }).sort((a, b) => title(entity, a).localeCompare(title(entity, b), 'id-ID') || a.k.localeCompare(b.k))
+    })
+    // Most connected first: rows linked to more kinds of data, then to more records; unlinked rows last.
+    const scores = new Map(rows.map(row => [row.k, linkScore(entity, row, index)]))
+    rows.sort((a, b) => {
+      const left = scores.get(a.k)!, right = scores.get(b.k)!
+      return right.kinds - left.kinds || right.records - left.records || title(entity, a).localeCompare(title(entity, b), 'id-ID') || a.k.localeCompare(b.k)
+    })
     if (terms.length || filters.length || query.unit) {
       const shownQuery = (query.q ?? '').replace(/\d{8,}/g, digits => maskIdentity(digits) as string)
       this.logEntry(scope, 'search', context, { entity: entity.id, q: shownQuery || undefined, unit: query.unit, filters: Object.fromEntries(filters), results: rows.length })
@@ -293,6 +299,14 @@ function buildIndex(partitions: RecordPartition[]) {
     for (const row of rows) if (!table.has(row.k) || row.own) table.set(row.k, row)
   }
   return index
+}
+function linkScore(entity: RecordEntity, row: StoredRecord, index: Map<string, Map<string, StoredRecord>>) {
+  let kinds = 0, records = 0
+  for (const link of entity.links) {
+    const found = new Set(text(row.v[link.column] ?? null).split(/[,;|]/).map(item => item.trim()).filter(key => key && index.get(link.entity)?.has(key))).size
+    if (found) { kinds++; records += found }
+  }
+  return { kinds, records }
 }
 function card(schema: RecordSchema, entity: RecordEntity, row: StoredRecord, index: Map<string, Map<string, StoredRecord>>, unitNames: Map<string, string>, masked: boolean, depth: number, from?: string): RecordCard {
   const fields = entity.fields.filter(field => field.type !== 'hidden' && !entity.title.includes(field.column)).map(field => ({

@@ -1158,8 +1158,6 @@ details[open] > .initial-summary .initial-chevron { transform: rotate(180deg); }
 
 /* Records explorer */
 .records-view { position: relative; display: grid; gap: 16px; min-width: 0; }
-.watermark { position: fixed; inset: -20vh -20vw; z-index: 50; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 88px 120px; padding: 40px; pointer-events: none; user-select: none; transform: rotate(-24deg); opacity: .07; color: var(--ink); font-size: .8rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
-@media print { .watermark { opacity: .18; } }
 .records-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; }
 .records-heading { display: grid; gap: 4px; min-width: 0; }
 .records-heading h1, .records-heading h2 { margin: 0; font-size: 1.5rem; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
@@ -1280,7 +1278,6 @@ tr.is-alarming > * { background: var(--negative-bg); }
   .records-heading h1, .records-heading h2 { font-size: 1.25rem; }
   .chip, .icon-plain, .records-tabs button { min-height: 44px; }
   .icon-plain { width: 44px; }
-  .watermark { gap: 64px 72px; font-size: .7rem; }
 }
 
 /* Kontrol formulir bergaya aplikasi. */
@@ -1390,3 +1387,9 @@ span:is(.tag, .pill, .role-badge, .category-badge, .map-detail-badge, .slug-pref
 .password-toggle:hover { color: var(--brand); }
 .password-toggle[aria-pressed='true'] { color: var(--brand); }
 .password-toggle:focus-visible { outline-offset: -3px; }
+.region-badge { display: inline-block; max-width: 100%; padding: 3px 9px; border-radius: 6px; background: var(--wash); color: var(--secondary-ink); font-size: .75rem; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.coordinate-value { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-variant-numeric: tabular-nums; }
+.coordinate-value > span { overflow-wrap: anywhere; }
+.maps-link { min-height: 36px; padding: 5px 11px; gap: 6px; font-size: .76rem; font-weight: 500; text-decoration: none; }
+.record-facts .is-coordinate { grid-column: 1 / -1; }
+@media (max-width: 760px) { .maps-link { min-height: 44px; } }
