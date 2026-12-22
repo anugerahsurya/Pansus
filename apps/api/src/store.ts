@@ -335,9 +335,7 @@ class AppsScriptStore implements Store {
 }
 
 export async function openStore({ serverless = false } = {}): Promise<Store> {
-  const gasUrl = process.env.APPSCRIPT_STORE_URL
-  if (gasUrl) return new AppsScriptStore(gasUrl, process.env.APPSCRIPT_STORE_TOKEN, serverless)
-  const pgUri = process.env.DATABASE_URL || process.env.POSTGRES_URL
+  const pgUri = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SUPABASE_DB_URL
   if (pgUri) {
     const pool = new Pool({
       connectionString: pgUri,
@@ -351,12 +349,18 @@ export async function openStore({ serverless = false } = {}): Promise<Store> {
       await pool.query('CREATE TABLE IF NOT EXISTS monitoring_objects (key TEXT PRIMARY KEY, data BYTEA NOT NULL)')
       await pool.query('CREATE TABLE IF NOT EXISTS monitoring_access_logs (id TEXT PRIMARY KEY, at TEXT NOT NULL, tenant TEXT NOT NULL, dashboard_id TEXT, body JSONB NOT NULL)')
       await pool.query('CREATE INDEX IF NOT EXISTS monitoring_access_logs_dashboard ON monitoring_access_logs (tenant, dashboard_id, at DESC)')
+      // Enable RLS on exposed public schema tables (Supabase security best practice; direct Postgres role bypasses RLS as owner)
+      await pool.query('ALTER TABLE monitoring_records ENABLE ROW LEVEL SECURITY').catch(() => {})
+      await pool.query('ALTER TABLE monitoring_objects ENABLE ROW LEVEL SECURITY').catch(() => {})
+      await pool.query('ALTER TABLE monitoring_access_logs ENABLE ROW LEVEL SECURITY').catch(() => {})
       return new PostgresStore(pool, serverless)
     } catch (error) {
       await pool.end().catch(() => {})
       throw error
     }
   }
+  const gasUrl = process.env.APPSCRIPT_STORE_URL
+  if (gasUrl) return new AppsScriptStore(gasUrl, process.env.APPSCRIPT_STORE_TOKEN, serverless)
   const uri = process.env.MONGO_URI || process.env.MONGODB_URI
   if (uri) {
     const client = new MongoClient(uri, {
