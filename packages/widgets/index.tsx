@@ -73,10 +73,21 @@ const categoryKey = (value: string) => value.trim().toLocaleLowerCase('id-ID')
 const categoryToneCount = 6
 function semanticBadgeTone(value: string): 'success' | 'warning' | 'danger' | undefined {
   const text = categoryKey(value)
-  if (/\b(?:belum|ditolak|reject|rejected|revoked|error|gagal|batal)\b/.test(text)) return 'danger'
+  if (/\b(?:belum|ditolak|reject|rejected|revoked|error|gagal|batal|unmatched|tidak cocok|dummy)\b/.test(text)) return 'danger'
+  if (/\b(?:mungkin|kemungkinan|perlu dicek|perlu diperiksa)\b/.test(text)) return 'warning'
+  if (/^(?:match|cocok)$|\bketiganya terkait\b/.test(text)) return 'success'
   if (/\b(?:telah|sudah|selesai|completed|clean|disetujui|approved|tuntas)\b/.test(text)) return 'success'
   if (/\b(?:siap|proses|sedang|in progress|clerical|review|submitted|menunggu|pending|draft|open)\b/.test(text)) return 'warning'
   return undefined
+}
+
+/** One tone per category value: semantic when the wording says so, otherwise stable per value. */
+export function categoryTone(value: string): string {
+  const semantic = semanticBadgeTone(value)
+  if (semantic) return semantic
+  let code = 0
+  for (const char of categoryKey(value)) code = (code * 31 + char.charCodeAt(0)) >>> 0
+  return String(code % 5)
 }
 
 export const widgetLabels: Record<Widget['type'], string> = {
@@ -861,9 +872,24 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     return fields.find(field => /\b(?:nama sls|nama sub sls|nama jorong|jorong|sls)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
       ?? fields.find(field => /\b(?:nama desa|nama kelurahan|desa|kelurahan)\b/i.test(field.label.replace(/[_-]+/g, ' ')) && !/\bkode\b/i.test(field.label))
   }, [dataset.fields])
+  const numericColumns = useMemo(() => new Set((widget.fields ?? []).filter(id => {
+    const unit = dataset.fields.find(field => field.id === id)?.unit
+    return unit === 'count' || unit === 'number' || unit === 'percent'
+  })), [widget.fields, dataset.fields])
   const badgeTones = useMemo(() => {
     const tones = new Map<string, Map<string, number>>()
-    for (const id of widget.badgeFields ?? []) {
+    // Category columns with few distinct values read better as badges, even when not picked explicitly.
+    const automatic = (widget.fields ?? []).filter(id => {
+      if (dataset.fields.find(field => field.id === id)?.unit !== 'category') return false
+      const values = new Set<string>()
+      for (const row of data.rows) {
+        const value = row.values[id]
+        if (typeof value === 'string' && value.trim()) values.add(categoryKey(value))
+        if (values.size > 12) return false
+      }
+      return values.size > 0 && values.size < Math.max(2, data.rows.length)
+    })
+    for (const id of new Set([...(widget.badgeFields ?? []), ...automatic])) {
       const categories = new Set<string>()
       for (const rows of [data.rows, data.detail ?? []]) for (const row of rows) {
         const value = row.values[id]
@@ -872,7 +898,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       tones.set(id, new Map([...categories].sort().map((value, index) => [value, index % categoryToneCount])))
     }
     return tones
-  }, [data.rows, data.detail, widget.badgeFields])
+  }, [data.rows, data.detail, widget.badgeFields, widget.fields, dataset.fields])
   const rlSchedule = useMemo(() => {
     const cfg = report.definition.summaryReport
     const hasAutoRl = report.definition.datasets.some(ds => !ds.join && ds.grain === 'district' && /^status\s+/i.test(ds.label) && report.data[ds.id]?.rows?.length)
@@ -1185,7 +1211,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             return <th key={header.id} scope="colgroup" colSpan={header.colSpan} className={gClass}>{flexRender(header.column.columnDef.header, header.getContext())}</th>
           }
           const spanRows = headerGroups.length > 1 && rowIndex === 0 && header.isPlaceholder ? headerGroups.length : undefined
-          return <th key={header.id} scope="col" rowSpan={spanRows} aria-sort={sort?.field === header.column.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
+          return <th key={header.id} scope="col" rowSpan={spanRows} className={numericColumns.has(header.column.id) ? 'num' : undefined} aria-sort={sort?.field === header.column.id ? sort.reverse ? 'descending' : 'ascending' : undefined}>
             {print ? flexRender(header.column.columnDef.header, header.getContext()) : <button onClick={() => toggle(header.column.id)}>{flexRender(header.column.columnDef.header, header.getContext())} {sort?.field === header.column.id ? sort.reverse ? <ArrowDown size={13} /> : <ArrowUp size={13} /> : <ChevronsUpDown size={13} />}</button>}
           </th>
         })}</tr>)
@@ -1215,7 +1241,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
               return <><span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}</>
             })()}
           </span>}
-        </th> : <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
+        </th> : <td key={cell.id} className={numericColumns.has(cell.column.id) ? 'num' : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
       })}</tbody>
       {showFooter && !people && <tfoot><tr><th scope="row">{subSls ? 'Total cakupan' : 'Provinsi Sumatera Barat'}{query && <small>{subSls ? 'Seluruh Sub-SLS' : 'Seluruh provinsi'}</small>}</th>{(widget.fields ?? []).map(id => {
         const field = dataset.fields.find(field => field.id === id)
@@ -1285,7 +1311,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           }
         }
         const isZeroFooter = typeof result.value === 'number' && result.value === 0
-        return <td key={id} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
+        return <td key={id} className={numericColumns.has(id) ? 'num' : undefined} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
           {footerBadge ?? (isZeroFooter ? <span className="val-zero">{formattedFooter}</span> : formattedFooter)}
           {print && result.reason && <small>{result.reason}</small>}
         </td>

@@ -7,6 +7,7 @@ import { api, conditionDate, type Account, type CatalogItem, type Sorts, type Te
 import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
 import { Select } from './select'
 import { ReaderAssignmentDetails } from './assignment-details'
+import { RecordsReader } from './records'
 
 export function Reader({ demo = false }: { demo?: boolean }) {
   const { user } = useAuth()
@@ -48,7 +49,11 @@ export function Reader({ demo = false }: { demo?: boolean }) {
     {demo && <Breadcrumb parts={[user ? { label: 'Portal pembaca', to: '/katalog' } : 'Dashboard terbit', 'Ringkasan contoh']} />}
     {request.loading && !report && <Loading />}
     {request.error && <div className="panel state-panel"><Alert>{request.error}</Alert><div className="actions"><button className="button" onClick={request.reload}>Coba lagi</button><Link className="button" to={'/masuk?' + new URLSearchParams({ lanjut: `/d/${slug}${release ? '?' + new URLSearchParams({ release }) : ''}` })}>Masuk dengan akun undangan</Link>{user && <Link to="/katalog" className="button subtle">Buka katalog kegiatan</Link>}</div></div>}
-    {report && <>
+    {report?.template === 'records' && <>
+      <RecordsReader id={report.id} />
+      <footer className="page-footer"><span>{report.definition.satker}</span>{user && <Link to="/katalog">Lihat katalog kegiatan <ArrowUpRight size={14} /></Link>}</footer>
+    </>}
+    {report && report.template !== 'records' && <>
       <div className={`report-toolbar theme-${report.definition.theme}`}>
         <div className="report-context"><span className="tag"><i />{report.demo ? 'Dashboard contoh' : report.activityStatus === 'closed' ? 'Kegiatan selesai' : 'Kegiatan berjalan'}</span></div>
         <div className="report-actions">

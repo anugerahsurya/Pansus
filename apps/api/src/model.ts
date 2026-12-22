@@ -4,7 +4,7 @@ import { activeFields, type AssignmentDetails, type CollectionReport, type Condi
 import type { Records } from './store'
 import { defaultSuperadminPolicy, type Account, type AccountPermissions, type Role, type SuperadminPolicy } from '../../../packages/contracts/accounts'
 
-export type User = { id: string; tenant: string; email: string; name: string; role: Role; hash: string; avatar?: number; passwordVersion?: number }
+export type User = { id: string; tenant: string; email: string; name: string; role: Role; hash: string; avatar?: number; passwordVersion?: number; region?: string }
 export type Session = { userId: string; expires: number; passwordVersion?: number }
 export type AccessSession = { dashboardId: string; grantId: string; expires: number }
 export type Grant = { id: string; mode: 'link' | 'invite'; hash?: string; email?: string; expires?: number }
@@ -13,6 +13,8 @@ export type Dashboard = {
   draftRevision: number; activityRevision: number; accessRevision: number; activityStatus: 'active' | 'closed';
   closedAt: string | null; visibility: Visibility; activeRelease: string | null; snapshotIds: string[]; releaseIds: string[];
   mappings: Record<string, UploadMapping>; operators: string[]; grants: Grant[];
+  managers?: string[];
+  region?: string;
   uploadProfile?: 'workbook' | 'auto' | 'separate';
   demoVersion?: number;
   archivedAt?: string | null;
@@ -41,11 +43,12 @@ export const superadminPolicy = (db: Records, tenant: string) => db.get<Superadm
 export function permissions(db: Records, user: User): AccountPermissions {
   if (user.role === 'developer') return { dashboards: true, users: true, roles: true }
   if (user.role === 'superadmin') return { ...superadminPolicy(db, user.tenant), roles: false }
+  if (user.role === 'kabadmin') return { dashboards: true, users: true, roles: false }
   return { dashboards: user.role === 'admin', users: false, roles: false }
 }
 export function account(db: Records, user: User): Account {
-  const { id, tenant, email, name, role, avatar } = user
-  return { id, tenant, email, name, role, avatar, permissions: permissions(db, user) }
+  const { id, tenant, email, name, role, avatar, region } = user
+  return { id, tenant, email, name, role, avatar, region, permissions: permissions(db, user) }
 }
 export function fail(status: number, code: string, message: string, location?: string): never {
   throw new HttpException({ code, message, location, retryable: status === 409 || status === 429 || status >= 500 }, status)

@@ -4,14 +4,15 @@ import { hash as passwordHash, verify, Algorithm } from '@node-rs/argon2'
 import { z } from 'zod'
 import { activeFields, dateSchema, definitionSchema, timeSchema, type AssignmentDetails, type CollectionReport, type Condition, type Dataset, type Definition, type Notice, type Report, type SnapshotData, type TemplateId, type UploadMapping, type Visibility } from '../../../packages/contracts/index'
 import type { CsvAnalysisStage, InitialAnalysis, InitialRelation } from '../../../packages/contracts/csv-analysis'
-import type { MemberRole, SuperadminPolicy } from '../../../packages/contracts/accounts'
+import { managerRank, regionalRoles, type MemberRole, type SuperadminPolicy } from '../../../packages/contracts/accounts'
+import type { Allocation } from '../../../packages/contracts/records'
 import { aggregate, applyFormulas, previousDay } from '../../../packages/metrics/index'
 import { compileFormulas, evaluate, parseFormula } from '../../../packages/metrics/formula'
 import { ImportError, inspectInitialFile, joinDataset, normalizeUpload, previewSource, readAssignmentDetails, readDataset, resolveAssignmentBatch, type InputFile } from '../../../packages/adapters/index'
 import { templateDefinition, templates } from '../../../templates/index'
 import { exampleDates, exampleFiles } from '../../../fixtures/synthetic/index'
 import { account, audit, datasetSignature, fail, hash, now, permissions, superadminPolicy, superadminPolicyKey, token, type AccessSession, type Dashboard, type Grant, type ImportJob, type Proof, type Release, type Session, type Snapshot, type User } from './model'
-import type { Records, Store } from './store'
+import type { AccessLog, Records, Store } from './store'
 import { openObjects, type Objects } from './objects'
 import { JobQueue } from './queues'
 import { cachedGeminiStatus, checkGeminiStatus, clarifyAnalysisFile, geminiAvailable, getGeminiSettingsSummary, setGeminiApiKey, suggestCsv, suggestInitialLayout } from './gemini'
@@ -26,13 +27,21 @@ const assignmentDetailsKey = (id: string) => `assignment-details:${id}`
 const privateAssignmentRows = (file: InputFile) => readAssignmentDetails(file).map(row => ({ ...row, id: hash(row.id) }))
 const importObject = (job: string, slot: string) => `imports/${job}/${slot}`
 const requireDashboard = (db: Records, id: string) => db.get<Dashboard>(`dashboard:${id}`) ?? fail(404, 'NOT_FOUND', 'Dashboard tidak ditemukan.')
-const canManage = (db: Records, user: User, dashboard: Dashboard) => user.tenant === dashboard.tenant && permissions(db, user).dashboards
-const canEdit = (db: Records, user: User, dashboard: Dashboard) => canManage(db, user, dashboard) || (user.tenant === dashboard.tenant && user.role === 'operator' && dashboard.operators.includes(user.id))
-const canUpload = (db: Records, user: User, dashboard: Dashboard) => !dashboard.trashedAt && canEdit(db, user, dashboard) && (dashboard.template !== 'assignment' || user.role === 'admin' || user.role === 'developer')
+// Admin kab/kota manages only dashboards it owns or that were handed to it; higher roles manage the whole satker.
+export const canManage = (db: Records, user: User, dashboard: Dashboard) => user.tenant === dashboard.tenant && permissions(db, user).dashboards &&
+  (user.role !== 'kabadmin' || dashboard.owner === user.id || (dashboard.managers ?? []).includes(user.id))
+export const canEdit = (db: Records, user: User, dashboard: Dashboard) => canManage(db, user, dashboard) || (user.tenant === dashboard.tenant && user.role === 'operator' && dashboard.operators.includes(user.id))
+const canUpload = (db: Records, user: User, dashboard: Dashboard) => !dashboard.trashedAt && dashboard.template !== 'records' && canEdit(db, user, dashboard) && (dashboard.template !== 'assignment' || user.role === 'admin' || user.role === 'developer' || user.role === 'kabadmin')
+export const allocationKey = (id: string) => `allocation:${id}`
+export const allocatedUnits = (db: Records, user: User, dashboard: Dashboard) => user.tenant === dashboard.tenant
+  ? db.get<Allocation>(allocationKey(dashboard.id))?.officers.find(officer => officer.email === user.email.toLowerCase())?.units
+  : undefined
+const rank = (user: User) => managerRank[user.role] ?? 0
 const sessionKey = (session: string) => 'session:' + hash(session)
 const userKey = (id: string) => 'user:' + id
 const hasPersonalRows = (definition: Definition) => definition.datasets.some(dataset => dataset.grain === 'person')
-function checkPersonalAccess(definition: Definition, visibility: Visibility) {
+function checkPersonalAccess(definition: Definition, visibility: Visibility, template?: TemplateId) {
+  if (template === 'records' && visibility !== 'invite') fail(422, 'RECORDS_REQUIRE_ACCOUNTS', 'Dashboard data rincian individu hanya dapat dibuka oleh akun yang masuk: pengelola, petugas sesuai alokasi, atau undangan.')
   if (hasPersonalRows(definition) && visibility === 'public') fail(422, 'PERSONAL_DATA_REQUIRES_INVITES', 'Dashboard yang memuat progres per orang tidak dapat masuk katalog publik. Gunakan tautan langsung, tautan berkode, atau undangan.')
 }
 const reservedSlugs = new Set(['api', 'assets', 'd', 'masuk', 'bagikan', 'katalog', 'template', 'panduan', 'profil', 'pengguna', 'studio', 'render', 'health', 'admin', 'auth', 'share', 'dashboards', 'jobs', 'exports', 'internal'])
@@ -155,7 +164,7 @@ function isDashboardDormant(db: Records, dashboard: Dashboard) {
   const today = wibToday()
   return diffDays(latest.date, today) > 3 && dashboard.wokenAt !== today
 }
-function addRelease(db: Records, dashboard: Dashboard, definition: Definition, snapshot: Snapshot) {
+export function addRelease(db: Records, dashboard: Dashboard, definition: Definition, snapshot: Snapshot) {
   const existing = dashboard.releaseIds.map(id => db.get<Release>(releaseKey(dashboard, id))).find(item => item && item.snapshotId === snapshot.id)
   if (existing) {
     const updated: Release = { ...existing, definition, date: snapshot.date, time: snapshot.time, createdAt: now() }
@@ -247,6 +256,33 @@ export class Monitoring {
     return user && (user.passwordVersion ?? 0) === (session.passwordVersion ?? 0) ? user : undefined
   }
   requireUser(db: Records, credentials: Credentials) { return this.user(db, credentials) ?? fail(401, 'LOGIN_REQUIRED', 'Masuk untuk melanjutkan.') }
+  canManage(db: Records, user: User, dashboard: Dashboard) { return canManage(db, user, dashboard) }
+  async verifyPassword(user: User, password: string, ip: string) {
+    const key = `confirm:${user.id}:${ip}`
+    this.rate(key)
+    if (!await verify(user.hash, password)) fail(401, 'PASSWORD_INCORRECT', 'Kata sandi akun tidak sesuai.')
+    this.attempts.delete(key)
+  }
+  rateEvents(key: string, limit = 120) {
+    const timestamp = Date.now()
+    const current = this.attempts.get('events:' + key)
+    const value = !current || current.until <= timestamp ? { count: 0, until: timestamp + 60_000 } : current
+    if (++value.count > limit) fail(429, 'RATE_LIMIT', 'Terlalu banyak permintaan. Tunggu sebentar.')
+    this.attempts.set('events:' + key, value)
+  }
+  // Access logs never block the request they describe.
+  log(entry: Omit<AccessLog, 'id' | 'at'>) {
+    this.store.logs.append({ ...entry, id: randomUUID(), at: now(), agent: entry.agent?.slice(0, 200) }).catch(error => console.error('ACCESS_LOG_FAILED', error instanceof Error ? error.message : error))
+  }
+  async logView(credentials: Credentials, dashboardId: string, ip: string, agent?: string) {
+    const entry = await this.store.read(db => {
+      const dashboard = db.get<Dashboard>(`dashboard:${dashboardId}`)
+      if (!dashboard || dashboard.demo) return
+      const user = this.user(db, credentials)
+      return { tenant: dashboard.tenant, dashboardId, userId: user?.id ?? null, email: user?.email ?? null, role: user?.role ?? (credentials.shared ? 'tautan' : 'publik') }
+    })
+    if (entry) this.log({ ...entry, action: 'view', ip, agent })
+  }
   async me(credentials: Credentials) { return this.store.read(db => { const user = this.user(db, credentials); return user ? account(db, user) : null }) }
 
   private rate(key: string) {
@@ -266,12 +302,19 @@ export class Monitoring {
     if (!user || !valid) fail(401, 'LOGIN_FAILED', 'Email atau kata sandi tidak sesuai.')
     this.attempts.delete(`email:${email}`)
     const session = token()
-    return this.store.write(db => {
+    const result = await this.store.write(db => {
       const current = db.get<User>(userKey(user.id))
       if (!current || current.hash !== user.hash) fail(401, 'LOGIN_FAILED', 'Email atau kata sandi tidak sesuai.')
       db.put<Session>(sessionKey(session), { userId: user.id, expires: Date.now() + duration, passwordVersion: current.passwordVersion })
+      // Expired sessions, share sessions, and proofs would otherwise stay in every bulk read.
+      const timestamp = Date.now()
+      for (const prefix of ['session:', 'share:', 'proof:']) {
+        for (const [key, value] of db.entries<{ expires?: number }>(prefix)) if ((value.expires ?? Infinity) <= timestamp) db.delete(key)
+      }
       return { session, user: account(db, current) }
     })
+    this.log({ tenant: user.tenant, dashboardId: null, userId: user.id, email: user.email, role: user.role, action: 'login', ip })
+    return result
   }
   async logout(credentials: Credentials) {
     if (credentials.session) await this.store.write(db => db.delete(sessionKey(credentials.session!)))
@@ -310,17 +353,23 @@ export class Monitoring {
       const user = this.requireUser(db, credentials)
       const access = permissions(db, user)
       if (!access.users) fail(403, 'FORBIDDEN', 'Anda tidak punya izin mengelola pengguna.')
+      const visible = (item: User) => access.roles || (user.role === 'kabadmin'
+        ? item.region === user.region && (item.role === 'petugas' || item.role === 'reader')
+        : item.role === 'operator' || item.role === 'reader' || item.role === 'petugas' || item.role === 'kabadmin')
       return {
-        members: db.list<User>('user:').filter(item => item.tenant === user.tenant && (access.roles || item.role === 'operator' || item.role === 'reader')).map(item => account(db, item)),
+        members: db.list<User>('user:').filter(item => item.tenant === user.tenant && visible(item)).map(item => account(db, item)),
         policy: access.roles ? superadminPolicy(db, user.tenant) : undefined,
       }
     })
   }
-  async createMember(credentials: Credentials, input: { name: string; email: string; role: MemberRole; password: string }) {
+  async createMember(credentials: Credentials, input: { name: string; email: string; role: MemberRole; password: string; region?: string }) {
     const authorized = (db: Records) => {
       const user = this.requireUser(db, credentials)
       const access = permissions(db, user)
-      if (!access.users || (!access.roles && input.role !== 'operator' && input.role !== 'reader')) fail(403, 'FORBIDDEN', 'Anda tidak punya izin menambahkan pengguna dengan role ini.')
+      const allowed: readonly MemberRole[] = access.roles ? ['admin', 'kabadmin', 'operator', 'petugas', 'reader', 'superadmin'] : user.role === 'kabadmin' ? ['petugas', 'reader'] : ['kabadmin', 'operator', 'petugas', 'reader']
+      if (!access.users || !allowed.includes(input.role)) fail(403, 'FORBIDDEN', 'Anda tidak punya izin menambahkan pengguna dengan role ini.')
+      if (user.role === 'kabadmin') input.region = user.region
+      if (regionalRoles.includes(input.role) && !input.region) fail(422, 'REGION_REQUIRED', 'Pilih kabupaten/kota untuk Admin kab/kota dan Petugas.')
       return user
     }
     await this.store.read(authorized)
@@ -328,13 +377,13 @@ export class Monitoring {
     return this.store.write(db => {
       const creator = authorized(db)
       if (db.list<User>('user:').some(user => user.email.toLowerCase() === input.email)) fail(409, 'EMAIL_EXISTS', 'Email tersebut sudah terdaftar.')
-      const member: User = { id: randomUUID(), tenant: creator.tenant, email: input.email, name: input.name, role: input.role, hash }
+      const member: User = { id: randomUUID(), tenant: creator.tenant, email: input.email, name: input.name, role: input.role, hash, ...(input.region && { region: input.region }) }
       db.put(userKey(member.id), member)
       db.put('audit:' + token(), { user: creator.id, tenant: creator.tenant, action: 'member_created', memberId: member.id, role: member.role, at: now() })
       return account(db, member)
     })
   }
-  async changeRole(credentials: Credentials, id: string, role: MemberRole, expectedRole: MemberRole) {
+  async changeRole(credentials: Credentials, id: string, role: MemberRole, expectedRole: MemberRole, region?: string) {
     return this.store.write(db => {
       const user = this.requireUser(db, credentials)
       if (!permissions(db, user).roles) fail(403, 'FORBIDDEN', 'Hanya developer yang dapat mengubah role pengguna.')
@@ -342,7 +391,9 @@ export class Monitoring {
       if (!member || member.tenant !== user.tenant) fail(404, 'NOT_FOUND', 'Pengguna tidak ditemukan.')
       if (member.role === 'developer') fail(403, 'FORBIDDEN', 'Role developer dikelola melalui server.')
       if (member.role !== expectedRole) fail(409, 'ROLE_CHANGED', 'Role sudah berubah. Muat ulang daftar pengguna.')
-      const next = { ...member, role }
+      const nextRegion = region ?? member.region
+      if (regionalRoles.includes(role) && !nextRegion) fail(422, 'REGION_REQUIRED', 'Pilih kabupaten/kota untuk Admin kab/kota dan Petugas.')
+      const next = { ...member, role, ...(nextRegion && { region: nextRegion }) }
       db.put(userKey(id), next)
       db.put('audit:' + token(), { user: user.id, tenant: user.tenant, action: 'role_changed', memberId: id, before: member.role, role, at: now() })
       return account(db, next)
@@ -371,7 +422,7 @@ export class Monitoring {
       accessRevision: 0, activityStatus: 'active', closedAt: null, visibility: 'invite', activeRelease: null, snapshotIds: [], releaseIds: [], mappings: {}, operators: [], grants: [],
     }
   }
-  private addSnapshot(db: Records, dashboard: Dashboard, condition: Condition, data: SnapshotData, fileHash: string, demo: boolean, collection?: CollectionReport[]) {
+  addSnapshot(db: Records, dashboard: Dashboard, condition: Condition, data: SnapshotData, fileHash: string, demo: boolean, collection?: CollectionReport[]) {
     const grains = Object.fromEntries(dashboard.draft.datasets.map(dataset => [dataset.id, dataset.grain]))
     const sameDaySnapshots = !demo
       ? dashboard.snapshotIds.map(id => db.get<Snapshot>(snapshotKey(dashboard, id))).filter((item): item is Snapshot => Boolean(item && !item.demo && item.date === condition.date))
@@ -411,6 +462,7 @@ export class Monitoring {
     if (dashboard.visibility === 'public' || dashboard.visibility === 'direct') return true
     const user = this.user(db, credentials)
     if (user && canEdit(db, user, dashboard)) return true
+    if (user && allocatedUnits(db, user, dashboard)) return true
     const active = (grant: Grant) => !grant.expires || grant.expires > Date.now()
     if (dashboard.visibility === 'invite') return !!user && dashboard.grants.some(grant => grant.mode === 'invite' && grant.email === user.email.toLowerCase() && active(grant))
     if (!credentials.shared || !/^[\w-]{43}$/.test(credentials.shared)) return false
@@ -578,12 +630,13 @@ export class Monitoring {
       const user = this.requireUser(db, credentials)
       return db.list<Dashboard>('dashboard:').filter(dashboard => !dashboard.demo && (dashboard.trashedAt ? canManage(db, user, dashboard) : canEdit(db, user, dashboard)))
         .map(dashboard => {
-          const { id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision } = dashboard
-          return { id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision, dormant: isDashboardDormant(db, dashboard), lastDate: latestSnapshot(db, dashboard)?.date ?? null }
+          const { id, slug, draft, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision, region } = dashboard
+          const owner = db.get<User>(userKey(dashboard.owner))
+          return { id, slug, title: draft.title, template, activityStatus, visibility, activeRelease, archivedAt, trashedAt, draftRevision, region: region ?? null, owner: owner?.name ?? null, shared: dashboard.owner !== user.id && (dashboard.managers ?? []).includes(user.id), dormant: isDashboardDormant(db, dashboard), lastDate: latestSnapshot(db, dashboard)?.date ?? null }
         })
     })
   }
-  private protect(db: Records, credentials: Credentials, id: string, manage = false) {
+  protect(db: Records, credentials: Credentials, id: string, manage = false) {
     const user = this.requireUser(db, credentials)
     const dashboard = requireDashboard(db, id)
     if (dashboard.demo || !(manage ? canManage(db, user, dashboard) : canEdit(db, user, dashboard))) fail(403, 'FORBIDDEN', 'Anda tidak punya izin untuk dashboard ini.')
@@ -678,6 +731,7 @@ export class Monitoring {
       const user = this.requireUser(db, credentials)
       if (!permissions(db, user).dashboards) fail(403, 'FORBIDDEN', 'Anda tidak punya izin membuat dashboard.')
       const dashboard = this.newDashboard(template, user.tenant, user.id, false, title)
+      if (user.region) dashboard.region = user.region
       if (template === 'pes' || template === 'susenas') for (const day of [0, 1] as const) {
         const { data, collection } = normalizeUpload(template, dashboard.draft.datasets, exampleFiles(template, day))
         this.addSnapshot(db, dashboard, { date: exampleDates[template][day], time: '14:00' }, data, `synthetic-${day}`, true, collection)
@@ -801,9 +855,14 @@ export class Monitoring {
       const snapshot = latestSnapshot(db, dashboard)
       const applied = snapshot && dashboardJobs.find(job => job.status === 'published' && job.snapshotId === snapshot.id)
       const active = dashboard.activeRelease ? db.get<Release>(releaseKey(dashboard, dashboard.activeRelease)) : undefined
-      const { grants, operators, ...detail } = dashboard
+      const { grants, operators, managers = [], ...detail } = dashboard
+      const self = rank(user)
+      const managerCandidates = manage ? db.list<User>('user:').filter(member => member.tenant === dashboard.tenant && member.id !== dashboard.owner && rank(member) > 0 && rank(member) <= self && member.role !== 'developer')
+        .map(member => ({ id: member.id, name: member.name, email: member.email, role: member.role, region: member.region ?? null, assigned: managers.includes(member.id) })) : []
+      const owner = db.get<User>(userKey(dashboard.owner))
       return {
         ...detail, canManage: manage, canClose: manage, canUpload: canUpload(db, user, dashboard), aiAvailable: geminiAvailable(), aiHealth: cachedGeminiStatus(),
+        owner: owner ? { id: owner.id, name: owner.name, email: owner.email, role: owner.role } : null, managers: managerCandidates,
         grants: manage ? grants.map(({ hash: _hash, ...grant }) => grant) : [],
         operators: manage ? db.list<User>('user:').filter(member => member.role === 'operator' && member.tenant === dashboard.tenant).map(member => ({ id: member.id, name: member.name, email: member.email, assigned: operators.includes(member.id) })) : [],
         jobs: jobs.map(({ data: _data, hash: _hash, mappings: _mappings, reusedFiles: _reusedFiles, baseSnapshotId: _baseSnapshotId, assignmentBatch: _assignmentBatch, ...job }) => job),
@@ -1301,12 +1360,12 @@ export class Monitoring {
     return this.store.write(db => {
       const { user, dashboard } = this.protect(db, credentials, id, true)
       checkRevision(dashboard.draftRevision, expected)
-      checkPersonalAccess(dashboard.draft, visibility)
+      checkPersonalAccess(dashboard.draft, visibility, dashboard.template)
       this.applySlug(db, dashboard, slug)
       const snapshots = dashboard.snapshotIds.map(item => db.get<Snapshot>(snapshotKey(dashboard, item))!).filter(snapshot => !snapshot.demo)
         .filter(snapshot => snapshot.signature === datasetSignature(dashboard.draft)).sort((a, b) => byCondition(a, b) || a.revision - b.revision)
-      if (!snapshots.length) fail(422, 'DATA_REQUIRED', 'Terapkan semua berkas kegiatan dengan definisi saat ini sebelum menerbitkan dashboard.')
-      if (!dashboard.draft.widgets.length) fail(422, 'WIDGET_REQUIRED', 'Tambahkan komponen agar dashboard dapat ditampilkan.')
+      if (!snapshots.length) fail(422, 'DATA_REQUIRED', dashboard.template === 'records' ? 'Unggah data rincian sebelum menerbitkan dashboard.' : 'Terapkan semua berkas kegiatan dengan definisi saat ini sebelum menerbitkan dashboard.')
+      if (!dashboard.draft.widgets.length && dashboard.template !== 'records') fail(422, 'WIDGET_REQUIRED', 'Tambahkan komponen agar dashboard dapat ditampilkan.')
       for (const snapshot of snapshots.slice(0, -1)) if (!dashboard.releaseIds.some(release => db.get<Release>(releaseKey(dashboard, release))!.snapshotId === snapshot.id)) addRelease(db, dashboard, dashboard.draft, snapshot)
       const release = addRelease(db, dashboard, dashboard.draft, snapshots.at(-1)!)
       if (dashboard.visibility !== visibility || dashboard.archivedAt) dashboard.accessRevision++
@@ -1324,7 +1383,7 @@ export class Monitoring {
       const { user, dashboard } = this.protect(db, credentials, id, true)
       checkRevision(dashboard.draftRevision, expected)
       const previous = db.get<Release>(releaseKey(dashboard, releaseId)) ?? fail(404, 'NOT_FOUND', 'Rilis tidak ditemukan.')
-      checkPersonalAccess(previous.definition, dashboard.visibility)
+      checkPersonalAccess(previous.definition, dashboard.visibility, dashboard.template)
       const snapshot = db.get<Snapshot>(snapshotKey(dashboard, previous.snapshotId))!
       const release = addRelease(db, dashboard, previous.definition, snapshot)
       dashboard.activeRelease = release.id
@@ -1354,7 +1413,7 @@ export class Monitoring {
     return this.store.write(db => {
       const { user, dashboard } = this.protect(db, credentials, id, true)
       const active = dashboard.activeRelease ? db.get<Release>(releaseKey(dashboard, dashboard.activeRelease)) : undefined
-      checkPersonalAccess(active?.definition ?? dashboard.draft, visibility)
+      checkPersonalAccess(active?.definition ?? dashboard.draft, visibility, dashboard.template)
       if (dashboard.visibility === visibility) return { visibility }
       dashboard.visibility = visibility
       dashboard.accessRevision++
@@ -1380,6 +1439,7 @@ export class Monitoring {
   async grant(credentials: Credentials, id: string, invite?: string, hours?: number) {
     return this.store.write(db => {
       const { user, dashboard } = this.protect(db, credentials, id, true)
+      if (!invite && dashboard.template === 'records') fail(422, 'RECORDS_REQUIRE_ACCOUNTS', 'Data rincian individu tidak dapat dibagikan melalui tautan berkode.')
       const secret = invite ? undefined : token()
       if (dashboard.grants.length >= 50) fail(422, 'GRANT_LIMIT', 'Cabut undangan atau tautan sebelum menambahkan izin baru.')
       const grant: Grant = invite ? { mode: 'invite', id: randomUUID(), email: invite.toLowerCase() } : { mode: 'link', id: randomUUID(), hash: hash(secret!), expires: hours ? Date.now() + hours * 3_600_000 : undefined }
@@ -1422,6 +1482,20 @@ export class Monitoring {
       dashboard.accessRevision++
       putDashboard(db, dashboard)
       audit(db, user.id, 'operator', dashboard, { memberId, enabled })
+      return { ok: true }
+    })
+  }
+  async setManager(credentials: Credentials, id: string, memberId: string, enabled: boolean) {
+    return this.store.write(db => {
+      const { user, dashboard } = this.protect(db, credentials, id, true)
+      const member = db.get<User>(userKey(memberId))
+      if (!member || member.tenant !== dashboard.tenant || !rank(member) || member.role === 'developer') fail(404, 'NOT_FOUND', 'Akun pengelola tidak ditemukan pada satker.')
+      if (member.id === dashboard.owner) fail(422, 'OWNER_FIXED', 'Pembuat dashboard selalu menjadi pengelola.')
+      if (rank(member) > rank(user)) fail(403, 'FORBIDDEN', 'Dashboard hanya dapat diberikan kepada role yang setara atau di bawah Anda.')
+      dashboard.managers = [...new Set([...(dashboard.managers ?? []).filter(item => item !== memberId), ...(enabled ? [memberId] : [])])]
+      dashboard.accessRevision++
+      putDashboard(db, dashboard)
+      audit(db, user.id, 'manager', dashboard, { memberId, enabled })
       return { ok: true }
     })
   }

@@ -2,6 +2,7 @@ import { csvAnalysisStream, type CsvAnalysisEvent, type CsvAnalysisStage, type G
 import type { AssignmentDetails, Condition, Definition, Field, Notice, Report, TemplateId, UploadMapping, Values, Visibility } from '../../../packages/contracts/index'
 import { globalLoader } from './loading'
 export type { Account } from '../../../packages/contracts/accounts'
+import type { Role } from '../../../packages/contracts/accounts'
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message) }
@@ -67,7 +68,8 @@ export async function requestCsvAnalysis(dashboard: string, body: FormData, onPr
 }
 export type CatalogItem = Condition & { slug: string; title: string; description: string; satker: string; period: string; theme: string; demo: boolean; activityStatus: 'active' | 'closed'; template: TemplateId; dormant?: boolean }
 export type TemplateInfo = { id: TemplateId; name: string; description: string; definition: Definition }
-export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; draftRevision: number; archivedAt?: string | null; trashedAt?: string | null; dormant?: boolean; lastDate?: string | null }
+export type DashboardItem = { id: string; slug: string; title: string; template: TemplateId; activityStatus: 'active' | 'closed'; visibility: Visibility; activeRelease: string | null; draftRevision: number; archivedAt?: string | null; trashedAt?: string | null; dormant?: boolean; lastDate?: string | null;
+  region?: string | null; owner?: string | null; shared?: boolean }
 export type ImportJob = Condition & { id: string; dashboardId: string; draftRevision: number; activityRevision: number; hash: string; status: 'uploaded' | 'validating' | 'ready' | 'invalid' | 'published' | 'failed'; warnings: Notice[]; errors: Notice[]; files: Record<string, string>; createdAt: string;
   assignmentDetailRows?: number;
   differences: { id: string; source?: string; rows: number; detailed?: number; target: number | null; before: number | null; newCodes: string[]; gone: string[]; samples: { code: string; name: string; values: Values }[]; reported?: Values }[];
@@ -82,6 +84,9 @@ export type DashboardDetail = Omit<DashboardItem, 'title'> & {
   dormant?: boolean;
   uploadProfile?: 'workbook' | 'auto' | 'separate';
   operators: { id: string; name: string; email: string; assigned: boolean }[]; grants: { id: string; mode: 'link' | 'invite'; email?: string; expires?: number }[];
+  owner: { id: string; name: string; email: string; role: Role } | null;
+  managers: { id: string; name: string; email: string; role: Role; region: string | null; assigned: boolean }[];
+  region?: string;
   mappings: Record<string, UploadMapping>; preview: Report | null; jobs: Pick<ImportJob, 'id' | 'status' | 'date' | 'time' | 'files' | 'createdAt'>[];
   savedInputs?: Condition & { snapshotId: string; files: Record<string, string>; schemaChanged?: boolean };
 }
@@ -93,6 +98,7 @@ export type CsvSuggestion = {
 export type Sorts = Record<string, { field: string; reverse: boolean }>
 export const fmt = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 })
 export const pct = new Intl.NumberFormat('id-ID', { style: 'percent', maximumFractionDigits: 1 })
+export const dateTime = (iso: string) => new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' }).format(new Date(iso))
 export const conditionDate = (date: string) => new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeZone: 'Asia/Jakarta' }).format(new Date(`${date}T00:00:00+07:00`))
 export const displayDate = (date: string) => new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(new Date(date))
 export const currentWib = () => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Jakarta' }).format(new Date()).split(' ')

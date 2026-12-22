@@ -121,10 +121,18 @@ const custom: Definition = {
   widgets: [progress('progress_main', 'Progres kegiatan', 'wilayah', 'selesai', 'target'),
     table('detail', 'Rincian wilayah', 'wilayah', ['target', 'selesai'])],
 }
+const records: Definition = {
+  ...base, title: 'Matching usaha, keluarga, dan individu', theme: 'slate', period: '2026',
+  description: 'Telusuri keterkaitan usaha, keluarga, dan anggota keluarga per Sub-SLS sesuai alokasi petugas.',
+  // The schema needs one dataset; rows themselves live in the linked-records store.
+  datasets: [{ id: 'rincian', label: 'Data rincian', grain: 'record', fields: [{ ...field('baris', 'Jumlah baris'), public: false }] }],
+  widgets: [],
+}
 export const templates = {
   pes: { name: 'Progres lapangan PES', description: 'Pantau progres SLS serta penugasan Non-UB dan UB dari tiga ekspor data lapangan.', definition: pes },
   susenas: { name: 'Pengolahan Susenas–Seruti', description: 'Ringkas target dan capaian pengolahan dua kegiatan dari satu workbook atau dua berkas.', definition: susenas },
   assignment: { name: 'Assignment Sub-SLS', description: 'Pantau prelist, assignment baru, dan selisih validasi dari satu ekspor CSV dengan KODE_SUB_SLS.', definition: assignmentReport },
   custom: { name: 'Susun sendiri', description: 'Atur sumber, kolom, dan komponen untuk memantau kegiatan per wilayah atau per petugas.', definition: custom },
+  records: { name: 'Data rincian berelasi', description: 'Unggah workbook berisi beberapa lembar yang saling terkait, lalu bagikan per Sub-SLS kepada petugas sesuai alokasi.', definition: records },
 }
 export const templateDefinition = (id: TemplateId) => structuredClone(templates[id].definition)

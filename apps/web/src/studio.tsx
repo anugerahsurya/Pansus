@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, CheckCircle2, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, Search, Settings, Settings2, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2, Database, ExternalLink, Eye, FileUp, Globe, Link2, Lock, LogOut, Plus, ScrollText, Search, Settings, Settings2, Trash2, UsersRound, type LucideIcon } from 'lucide-react'
 import { initialPreviewRows } from '../../../packages/contracts/csv-analysis'
 import type { Definition, ReleaseSummary, Visibility } from '../../../packages/contracts/index'
 import { api, conditionDate, type DashboardDetail, type DashboardItem } from './api'
@@ -10,6 +10,7 @@ import { UploadPanel } from './imports'
 import type { InitialSetupPreview } from './initial-setup'
 import { DraftPreview } from './preview'
 import { Select } from './select'
+import { AccessLogPanel, AllocationPanel, ManagersPanel, RecordsReader, RecordsSetup } from './records'
 
 export default function Studio() {
   const { user, setUser } = useAuth()
@@ -134,10 +135,11 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
       {!shown.length && <div className="panel state-panel"><h2>{term && dashboards.length ? 'Dashboard tidak ditemukan' : showTrash ? 'Sampah kosong' : 'Belum ada dashboard'}</h2></div>}
       {!!shown.length && <div className="panel table-scroll studio-directory" role="region" aria-label="Daftar dashboard" tabIndex={0}>
         <table>
-          <thead><tr>{admin && <th scope="col" className="check-col"><input type="checkbox" aria-label="Pilih semua dashboard" checked={allVisibleChecked} onChange={event => setCheckedIds(event.target.checked ? new Set(shown.map(item => item.id)) : new Set())} /></th>}<th scope="col">Dashboard</th><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
+          <thead><tr>{admin && <th scope="col" className="check-col"><input type="checkbox" aria-label="Pilih semua dashboard" checked={allVisibleChecked} onChange={event => setCheckedIds(event.target.checked ? new Set(shown.map(item => item.id)) : new Set())} /></th>}<th scope="col">Dashboard</th><th scope="col">Pengelola</th><th scope="col">Status</th><th scope="col">Tindakan</th></tr></thead>
           <tbody>{shown.map(item => <tr key={item.id}>
             {admin && <td className="check-col"><input type="checkbox" aria-label={`Pilih ${item.title}`} checked={checkedIds.has(item.id)} onChange={() => toggleCheck(item.id)} /></td>}
-            <th scope="row"><div className="studio-list-name"><b>{item.title}</b><small><code>ID {item.id}</code></small>{item.activeRelease && <small>/{item.slug}</small>}</div></th>
+            <th scope="row"><div className="studio-list-name"><span>{item.title}</span><small>{templateNames[item.template]}{item.activeRelease ? ` · /${item.slug}` : ''}</small><small><code>ID {item.id.slice(0, 8)}</code></small></div></th>
+            <td><div className="studio-list-name"><span>{item.owner ?? '—'}</span><small>{item.region ? `Wilayah ${item.region}` : 'Satker'}{item.shared ? ' · dibagikan kepada Anda' : ''}</small></div></td>
             <td><span className="pill">{item.archivedAt ? 'Diarsipkan' : item.activeRelease ? 'Terbit' : 'Draf'}</span>
               {item.activityStatus === 'closed' && <small className="directory-meta">Kegiatan selesai</small>}
               {item.dormant && <small className="directory-meta">Data tidur (&gt;3 hari)</small>}
@@ -180,6 +182,7 @@ function DashboardList({ admin, logout }: { admin: boolean; logout: () => void }
   </>
 }
 
+const templateNames: Record<DashboardItem['template'], string> = { pes: 'Progres PES', susenas: 'Susenas–Seruti', assignment: 'Assignment Sub-SLS', custom: 'Susun sendiri', records: 'Data rincian berelasi' }
 const accessLabels: Record<Visibility, string> = { public: 'Publik di katalog', direct: 'Tautan langsung tanpa login', link: 'Tautan berbagi berkode', invite: 'Hanya orang yang diundang' }
 function Workspace({ id }: { id: string }) {
   const [query, setQuery] = useSearchParams()
@@ -190,13 +193,15 @@ function Workspace({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<DashboardDetail>(`/admin/dashboards/${id}`)
   const initialData = !data?.activeRelease && (!data?.preview || data.preview.demo)
   const dataLabel = initialData ? 'Unggah data awal' : 'Perbarui data'
-  const tabs = ([
-    ['data', dataLabel, FileUp], ['editor', 'Desain', Settings], ['preview', 'Pratinjau', Eye], ['access', 'Terbitkan & akses', Globe],
-  ] as const).filter(([route]) => route === 'preview' || (route === 'data' ? data?.canUpload : data?.canManage))
+  const records = data?.template === 'records'
+  const steps: [string, string, LucideIcon][] = records
+    ? [['records', 'Data rincian', Database], ['allocation', 'Alokasi petugas', UsersRound], ['preview', 'Pratinjau', Eye], ['access', 'Terbitkan & akses', Globe], ['logs', 'Log akses', ScrollText]]
+    : [['data', dataLabel, FileUp], ['editor', 'Desain', Settings], ['preview', 'Pratinjau', Eye], ['access', 'Terbitkan & akses', Globe], ['logs', 'Log akses', ScrollText]]
+  const tabs = steps.filter(([route]) => route === 'preview' || (route === 'data' ? data?.canUpload : data?.canManage))
   const canSetSources = data?.canManage && data.canUpload
   const requestedTab = query.get('tab')
   const tab = requestedTab === 'sources' && canSetSources ? 'sources'
-    : tabs.find(([route]) => route === requestedTab)?.[0] ?? (data?.canManage ? 'editor' : tabs[0][0])
+    : tabs.find(([route]) => route === requestedTab)?.[0] ?? (data?.canManage ? records ? 'records' : 'editor' : tabs[0][0])
   const proposed = tab === 'preview' && query.get('initial') === '1' && initialData && data?.canManage &&
     initialPreview?.expectedRevision === data.draftRevision ? initialPreview : undefined
   useLayoutEffect(() => {
@@ -228,12 +233,19 @@ function Workspace({ id }: { id: string }) {
         {canSetSources && <button type="button" className={`button source-settings-tab ${tab === 'sources' ? 'primary' : 'subtle'}`}
           aria-current={tab === 'sources' ? 'page' : undefined} onClick={() => setQuery({ tab: 'sources' })}><Settings2 size={16} aria-hidden="true" /> Atur sumber</button>}
       </nav>
-      <div hidden={tab !== 'editor'}>{data.canManage && <Editor detail={data} onUpdate={reload} onPendingChange={setEditorPending} active={tab === 'editor'} />}</div>
+      {!records && <div hidden={tab !== 'editor'}>{data.canManage && <Editor detail={data} onUpdate={reload} onPendingChange={setEditorPending} active={tab === 'editor'} />}</div>}
+      {tab === 'records' && records && data.canManage && <><RecordsInfo detail={data} reload={reload} /><RecordsSetup detail={data} reload={reload} /></>}
+      {tab === 'allocation' && records && data.canManage && <AllocationPanel detail={data} />}
+      {tab === 'logs' && data.canManage && <AccessLogPanel id={data.id} />}
       {data.canUpload && <div hidden={tab !== 'data' && tab !== 'sources'}>
         <UploadPanel setup={tab === 'sources'} dataLabel={dataLabel} detail={data} onUpdate={reload} draftPending={editorPending || loading} onInitialPreview={openInitialPreview} />
       </div>}
       {tab === 'access' && data.canManage && <Access detail={data} initialData={initialData} pending={editorPending || loading} reload={reload} />}
-      {tab === 'preview' && (proposed ? <>
+      {tab === 'preview' && records && <>
+        <Alert tone="info">Anda melihat data sebagai pengelola. Petugas hanya melihat Sub-SLS sesuai alokasinya, dengan NIK dan No. KK disamarkan.</Alert>
+        <RecordsReader id={data.id} heading={<h2>{data.draft.title}</h2>} />
+      </>}
+      {tab === 'preview' && !records && (proposed ? <>
         <section className="panel studio-panel initial-preview-intro" aria-labelledby="initial-preview-title">
           <div className="panel-heading"><div>
             <h2 ref={initialPreviewTitle} id="initial-preview-title" tabIndex={-1}>Pratinjau usulan dashboard</h2>
@@ -260,8 +272,9 @@ function Access({ detail, reload, pending, initialData }: { detail: DashboardDet
   useEffect(() => { setSlug(detail.slug) }, [detail.slug])
   const cleanSlug = slug.replace(/-+$/, '')
   const slugChanged = Boolean(cleanSlug) && cleanSlug !== detail.slug
+  const records = detail.template === 'records'
   const personalRows = detail.draft.datasets.some(dataset => dataset.grain === 'person')
-  const selectedVisibility: Visibility = personalRows && visibility === 'public' ? 'link' : visibility
+  const selectedVisibility: Visibility = records ? 'invite' : personalRows && visibility === 'public' ? 'link' : visibility
   const canChangeAccess = detail.activeRelease && detail.visibility !== selectedVisibility && (!(personalRows || detail.activePersonal) || selectedVisibility !== 'public')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -302,11 +315,15 @@ function Access({ detail, reload, pending, initialData }: { detail: DashboardDet
         <label>Alamat tautan<div className="slug-input-group"><span className="slug-prefix">{location.host}/</span><input value={slug} maxLength={60} placeholder="matching-sbr" onChange={event => setSlug(normalizeSlug(event.target.value))} /></div></label>
         <p className="muted-text">Gunakan huruf kecil, angka, dan tanda hubung.</p>
         {slugChanged && detail.activeRelease && <button type="button" className="button" disabled={working || cleanSlug.length < 3} onClick={() => action(() => api(`${path}/slug`, 'PATCH', { slug: cleanSlug }), 'Alamat tautan diperbarui.')}>Simpan alamat tautan</button>}
-        <label>Hak baca<Select value={selectedVisibility} options={Object.entries(accessLabels).filter(([key]) => !personalRows || key !== 'public').map(([key, name]) => ({ value: key, label: name }))} onChange={value => setVisibility(value as Visibility)} /></label>
+        {!records && <label>Hak baca<Select value={selectedVisibility} options={Object.entries(accessLabels).filter(([key]) => !personalRows || key !== 'public').map(([key, name]) => ({ value: key, label: name }))} onChange={value => setVisibility(value as Visibility)} /></label>}
         <section className="access-preview" aria-label="Pratinjau akses pembaca">
           <h3>Siapa yang dapat membaca</h3>
+          {records ? <>
+            <p>Hanya akun yang masuk: pengelola dashboard melihat semua Sub-SLS, petugas melihat Sub-SLS sesuai alokasi.</p>
+            <p>NIK dan No. KK disamarkan untuk petugas. Semua akses tercatat di Log akses.</p>
+          </> : <>
           <p>{readerAccess[selectedVisibility]}</p>
-          <p>Katalog · {catalogAccess[selectedVisibility]}</p>
+          <p>Katalog · {catalogAccess[selectedVisibility]}</p></>}
           {personalRows && <p>Data per petugas mencakup kolom yang ditandai tampil untuk pembaca.</p>}
         </section>
         <div className="actions"><button className="button primary" disabled={working || pending || !detail.preview || detail.preview.demo || cleanSlug.length < 3} onClick={() => action(async () => {
@@ -328,16 +345,17 @@ function Access({ detail, reload, pending, initialData }: { detail: DashboardDet
         </div>
       </section>
       <div className="publication-secondary">
-      <details className="panel studio-panel publication-options"><summary>Izin pembaca</summary>
+      <ManagersPanel detail={detail} onChange={reload} />
+      {!records && <details className="panel studio-panel publication-options"><summary>Izin pembaca</summary>
         {detail.visibility === 'link' && detail.activeRelease && !detail.archivedAt && <div className="form-stack"><button className="button" disabled={working} onClick={() => action(() => api<{ secret: string; slug: string }>(`${path}/grants`, 'POST', {}), 'Tautan berbagi baru dibuat.', result => setSecret(`${location.origin}/bagikan#${result.slug}.${result.secret}`))}><Link2 size={16} /> Buat atau rotasi tautan</button>
           {!secret && <p className="muted-text">Tautan baru tampil di panel publikasi setelah dibuat. Rotasi mencabut tautan sebelumnya.</p>}</div>}
         <form onSubmit={invite} className="form-stack"><label>Email undangan<input type="email" name="email" required maxLength={100} placeholder="pembaca@bps.go.id" /></label><button className="button" disabled={working}>Tambah undangan</button></form>
         <div className="job-list">{detail.grants.map(grant => <div className="grant-entry" key={grant.id}><span>{grant.email || 'Tautan berbagi aktif'}</span><button className="button subtle danger-text" disabled={working} onClick={() => action(() => api(`${path}/grants/${grant.id}`, 'DELETE'), 'Izin dicabut.', () => setSecret(''))}>Cabut</button></div>)}</div>
-      </details>
-      <details className="panel studio-panel publication-options"><summary>Operator data</summary>
+      </details>}
+      {!records && <details className="panel studio-panel publication-options"><summary>Operator data</summary>
         {detail.operators.map(operator => <label className="check" key={operator.id}><input type="checkbox" disabled={working} checked={operator.assigned} onChange={event => action(() => api(`${path}/operators/${operator.id}`, 'PATCH', { enabled: event.target.checked }), 'Penugasan diperbarui.')} /> {operator.name} <small>{operator.email}</small></label>)}
         {!detail.operators.length && <p className="empty-inline">Belum ada akun operator pada satker ini.</p>}
-      </details>
+      </details>}
       <details className="panel studio-panel publication-options"><summary>Pengaturan kegiatan</summary>
         {detail.canManage && <div className="form-stack">
           <label className="check"><input type="checkbox" disabled={working} checked={detail.autoSleep !== false} onChange={event => action(() => api(`${path}/sleep`, 'PATCH', { autoSleep: event.target.checked }), event.target.checked ? 'Penghematan otomatis (>3 hari) diaktifkan.' : 'Penghematan otomatis dimatikan.')} /> Nonaktifkan data otomatis jika &gt;3 hari tanpa pembaruan</label>
@@ -358,4 +376,29 @@ function Access({ detail, reload, pending, initialData }: { detail: DashboardDet
       </div>
     </div>
   </>
+}
+
+function RecordsInfo({ detail, reload }: { detail: DashboardDetail; reload: () => void }) {
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const [working, setWorking] = useState(false)
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const definition = { ...detail.draft, title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), period: String(fields.get('period')).trim() }
+    setWorking(true); setError(''); setSaved(false)
+    try { await api(`/admin/dashboards/${detail.id}/draft`, 'PATCH', { definition, expectedRevision: detail.draftRevision }); setSaved(true); reload() }
+    catch (failure) { setError((failure as Error).message) }
+    finally { setWorking(false) }
+  }
+  return <form className="panel studio-panel records-info" onSubmit={save} key={detail.draftRevision}>
+    <div className="panel-heading"><div><h2>Informasi dashboard</h2><p>Judul dan keterangan yang dilihat petugas.</p></div></div>
+    {error && <Alert>{error}</Alert>}{saved && <Alert tone="success">Informasi dashboard tersimpan. Terbitkan perubahan agar petugas melihatnya.</Alert>}
+    <div className="form-grid">
+      <label>Judul<input name="title" required minLength={3} maxLength={100} defaultValue={detail.draft.title} /></label>
+      <label>Periode<input name="period" required maxLength={60} defaultValue={detail.draft.period} /></label>
+      <label className="span-2">Keterangan<textarea name="description" rows={2} maxLength={300} defaultValue={detail.draft.description} /></label>
+    </div>
+    <div className="actions"><button className="button" disabled={working}>{working ? 'Menyimpan…' : 'Simpan informasi'}</button></div>
+  </form>
 }

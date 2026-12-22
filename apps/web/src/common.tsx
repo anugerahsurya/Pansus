@@ -86,9 +86,9 @@ export function Shell({ children }: { children: ReactNode }) {
     {showSidebar && <aside className={'sidebar' + (open ? ' is-open' : '')}>
       <nav id="navigasi-utama" aria-label="Navigasi utama">
         <ul>
-          <li><NavLink to="/" end title="Ringkasan contoh" onClick={() => setOpen(false)}><Activity aria-hidden="true" /> Ringkasan contoh</NavLink></li>
-          <li><NavLink to="/katalog" title="Katalog kegiatan" onClick={() => setOpen(false)}><LayoutGrid aria-hidden="true" /> Katalog kegiatan</NavLink></li>
-          <li><NavLink to="/template" title="Galeri template" onClick={() => setOpen(false)}><PanelTop aria-hidden="true" /> Galeri template</NavLink></li>
+          {user?.role !== 'petugas' && <li><NavLink to="/" end title="Ringkasan contoh" onClick={() => setOpen(false)}><Activity aria-hidden="true" /> Ringkasan contoh</NavLink></li>}
+          <li><NavLink to="/katalog" title={user?.role === 'petugas' ? 'Dashboard tugas saya' : 'Katalog kegiatan'} onClick={() => setOpen(false)}><LayoutGrid aria-hidden="true" /> {user?.role === 'petugas' ? 'Dashboard tugas saya' : 'Katalog kegiatan'}</NavLink></li>
+          {user?.role !== 'petugas' && <li><NavLink to="/template" title="Galeri template" onClick={() => setOpen(false)}><PanelTop aria-hidden="true" /> Galeri template</NavLink></li>}
         </ul>
         {user && (canOpenStudio(user) || user.permissions.users) && <ul className="sidebar-workspace">
           {canOpenStudio(user) && <li><NavLink to="/studio" title="Studio pengelola" onClick={() => setOpen(false)}><BarChart3 aria-hidden="true" /> Studio pengelola</NavLink></li>}

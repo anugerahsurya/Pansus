@@ -87,6 +87,25 @@ Dua workbook operasional di `Referensi` adalah sumber baca-saja. Fixture sinteti
 
 Jalankan `npm run --silent schema` untuk menghasilkan JSON Schema definisi dashboard. Validasi referensi kolom, satuan, dan dependensi rumus tetap dijalankan API.
 
+## Data rincian berelasi dan petugas wilayah
+
+Template **Data rincian berelasi** menampung data tingkat individu dari satu workbook, misalnya usaha, keluarga, dan anggota keluarga hasil matching. Setiap sheet yang kolom pertamanya berupa `*_id` unik dibaca sebagai entitas, dan kolom `<entitas>_id(s)` menjadi relasi. Kolom kode wilayah 16 digit (IDSLS) membagi data per Sub-SLS. Tipe kolom ditebak otomatis (teks, angka, kategori, disamarkan, disembunyikan) dan bisa diubah pada tahap tinjau sebelum disimpan. Kolom kategori tampil sebagai badge dan filter.
+
+Dua peran wilayah tersedia:
+
+| Peran | Dibuat oleh | Kewenangan |
+| --- | --- | --- |
+| Admin kab/kota (`kabadmin`) | developer, superadmin | Membuat dashboard, mengelola dashboard miliknya atau yang diserahkan kepadanya, membuat akun petugas dan pembaca di kabupaten/kotanya |
+| Petugas (`petugas`) | developer, superadmin, admin kab/kota | Membuka dashboard data rincian hanya untuk Sub-SLS sesuai alokasi |
+
+Pengelolaan dashboard bisa diserahkan dari tab **Terbitkan & akses** kepada akun dengan peringkat setara atau di bawahnya (developer > superadmin > admin > admin kab/kota).
+
+**Alokasi petugas.** Unggah tabel alokasi (XLSX/CSV), lalu cocokkan kolom Sub-SLS atau kecamatan/desa/SLS, nama, dan email. Tinjauan menampilkan setiap baris, Sub-SLS yang ditemukan, dan status akun. Akun petugas yang belum ada dibuat sekaligus dengan sandi awal yang sama.
+
+**Keamanan.** Data hanya dapat dibuka oleh akun yang masuk (akses tautan publik ditolak). Pembatasan Sub-SLS dan penyamaran NIK/No. KK dilakukan di server; petugas hanya menemukan NIK lewat nomor lengkap. Setiap tampilan, pencarian (angka disamarkan), pembukaan rincian, persetujuan pemberitahuan, cetak, salin, dan tombol tangkapan layar di keyboard dicatat di **Log akses**. Tangkapan layar dari HP atau alat di luar browser tidak dapat dideteksi; watermark email dan waktu pada layar menjadi penandanya.
+
+**Batas berkas.** Workbook data rincian hingga 20 MB pada server sendiri. Di Vercel, batas body fungsi adalah 4,5 MB.
+
 ## Uji
 
 ```powershell

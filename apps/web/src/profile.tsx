@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronsUpDown, KeyRound, LogOut, ShieldCheck, Sparkles, UsersRound } from 'lucide-react'
-import { avatarCount, memberRoles, roleLabels, type Account, type MemberRole, type Role, type SuperadminPolicy } from '../../../packages/contracts/accounts'
+import { avatarCount, memberRoles, regionalRoles, roleLabels, type Account, type MemberRole, type Role, type SuperadminPolicy } from '../../../packages/contracts/accounts'
+import { sumbar } from '../../../templates/regions'
 import { api } from './api'
 import { Avatar } from './avatar'
 import { Alert, Breadcrumb, Loading, useAuth, useData } from './common'
@@ -15,10 +16,14 @@ const memberColumns = [
   { key: 'name', label: 'Nama' },
   { key: 'email', label: 'Email' },
   { key: 'role', label: 'Peran' },
+  { key: 'region', label: 'Wilayah' },
 ] as const
+const regionNames = new Map<string, string>(sumbar)
+const regionOptions = sumbar.map(([code, name]) => ({ value: code, label: `${code} · ${name}` }))
+const regionLabel = (code?: string) => code ? `${code} · ${regionNames.get(code) ?? ''}` : '—'
 type MemberColumn = typeof memberColumns[number]['key']
 const memberCollator = new Intl.Collator('id-ID', { sensitivity: 'base', numeric: true })
-const memberValue = (member: Account, key: MemberColumn) => key === 'role' ? roleLabels[member.role] : member[key]
+const memberValue = (member: Account, key: MemberColumn) => key === 'role' ? roleLabels[member.role] : key === 'region' ? member.region ?? '' : member[key]
 
 export function Profile() {
   const { user } = useAuth()
@@ -157,9 +162,12 @@ function MemberDirectory({ user }: { user: Account }) {
   const [saving, setSaving] = useState(false)
   const [newRole, setNewRole] = useState<MemberRole>('reader')
   const [roleDrafts, setRoleDrafts] = useState<Record<string, MemberRole>>({})
+  const [region, setRegion] = useState(user.region ?? '')
+  const [regionDrafts, setRegionDrafts] = useState<Record<string, string>>({})
   const [sort, setSort] = useState<{ key: MemberColumn; descending: boolean }>({ key: 'name', descending: false })
   const [notice, setNotice] = useState<{ error?: boolean; message: string }>()
-  const roles = memberRoles.filter(role => user.permissions.roles || role === 'reader' || role === 'operator')
+  const roles = memberRoles.filter(role => user.permissions.roles || (user.role === 'kabadmin' ? role === 'petugas' || role === 'reader' : role === 'reader' || role === 'operator' || role === 'petugas' || role === 'kabadmin'))
+  const needsRegion = regionalRoles.includes(newRole) && user.role !== 'kabadmin'
   const members = data?.members.toSorted((a, b) => {
     const primary = memberCollator.compare(memberValue(a, sort.key), memberValue(b, sort.key))
     return (sort.descending ? -primary : primary) ||
@@ -174,7 +182,7 @@ function MemberDirectory({ user }: { user: Account }) {
   }
   return <>
     <Breadcrumb parts={[{ label: 'Profil', to: '/profil' }, 'Kelola pengguna']} />
-    <div className="page-heading"><div><h1>Pengguna &amp; peran</h1><p>Akun dan akses satker Anda.</p></div></div>
+    <div className="page-heading"><div><h1>Pengguna &amp; peran</h1><p>{user.role === 'kabadmin' ? `Akun petugas dan pembaca di ${regionLabel(user.region)}.` : 'Akun dan akses satker Anda.'}</p></div></div>
     {user.permissions.roles && <nav className="workspace-tabs workspace-actions" aria-label="Pengaturan pengguna">
       <Link className={`button ${manageRoles ? 'subtle' : 'primary'}`} aria-current={!manageRoles ? 'page' : undefined} to="/pengguna">Pengguna</Link>
       <Link className={`button ${manageRoles ? 'primary' : 'subtle'}`} aria-current={manageRoles ? 'page' : undefined} to="/pengguna?tab=peran">Peran &amp; izin</Link>
@@ -194,6 +202,8 @@ function MemberDirectory({ user }: { user: Account }) {
           <label>Nama<input name="name" required minLength={2} maxLength={100} /></label>
           <label>Email<input name="email" type="email" required maxLength={100} /></label>
           <label>Role<Select name="role" value={newRole} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setNewRole(value as MemberRole)} /></label>
+          {needsRegion && <label>Kabupaten/kota<Select name="region" value={region} placeholder="Pilih kabupaten/kota" options={regionOptions} onChange={setRegion} /></label>}
+          {user.role === 'kabadmin' && <p className="muted-text">Akun baru otomatis terikat ke {regionLabel(user.region)}.</p>}
           <label>Kata sandi awal<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
           <button className="button primary" disabled={saving || loading}>Tambah pengguna</button>
         </form>
@@ -226,13 +236,17 @@ function MemberDirectory({ user }: { user: Account }) {
             <th scope="row"><span className="member-name"><Avatar number={member.avatar} size={28} /><span>{member.name}</span></span></th>
             <td className="member-email">{member.email}</td>
             <td><RoleBadge role={member.role} /></td>
+            <td>{regionLabel(member.region)}</td>
             {manageRoles && <td>{member.role !== 'developer' ?
               <form className="member-role" key={member.role} onSubmit={event => {
                 event.preventDefault()
                 const role = new FormData(event.currentTarget).get('role') as MemberRole
-                if (role !== member.role) void submit(() => api(`/admin/members/${member.id}/role`, 'PATCH', { role, expectedRole: member.role }), 'Peran pengguna diperbarui.')
+                const nextRegion = regionalRoles.includes(role) ? String(new FormData(event.currentTarget).get('region') || member.region || '') || undefined : undefined
+                if (regionalRoles.includes(role) && !nextRegion) { setNotice({ error: true, message: 'Pilih kabupaten/kota untuk Admin kab/kota atau Petugas.' }); return }
+                if (role !== member.role) void submit(() => api(`/admin/members/${member.id}/role`, 'PATCH', { role, expectedRole: member.role, region: nextRegion }), 'Peran pengguna diperbarui.')
               }}>
                 <Select name="role" ariaLabel={`Peran ${member.name}`} value={roleDrafts[member.id] ?? member.role} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setRoleDrafts(current => ({ ...current, [member.id]: value as MemberRole }))} />
+                {regionalRoles.includes(roleDrafts[member.id] ?? member.role) && <Select name="region" ariaLabel={`Wilayah ${member.name}`} value={regionDrafts[member.id] ?? member.region ?? ''} placeholder="Pilih wilayah" options={regionOptions} onChange={value => setRegionDrafts(current => ({ ...current, [member.id]: value }))} />}
                 <button className="button compact-btn" disabled={saving || loading}>Simpan role</button>
               </form> : '—'}</td>}
           </tr>)}</tbody></table>

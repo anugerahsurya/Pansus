@@ -2,12 +2,12 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { Algorithm, hash } from '@node-rs/argon2'
 import { Monitoring } from '../apps/api/src/monitoring'
-import { Records, type Store } from '../apps/api/src/store'
+import { memoryLogs, Records, type Store } from '../apps/api/src/store'
 import type { Dashboard, Release, User } from '../apps/api/src/model'
 
 test('izin Superadmin mengikuti kebijakan satker dan perubahan kata sandi mengakhiri sesi lain', async () => {
   const records = new Records(new Map())
-  const store: Store = { read: async action => action(records), write: async action => action(records) }
+  const store: Store = { read: async action => action(records), write: async action => action(records), logs: memoryLogs() }
   const firstPassword = 'AkunAwal!2026'
   const secondPassword = 'KataSandiBaru!2026'
   const passwordHash = await hash(firstPassword, { algorithm: Algorithm.Argon2id })
@@ -54,7 +54,7 @@ test('izin Superadmin mengikuti kebijakan satker dan perubahan kata sandi mengak
 
 test('katalog hanya menampilkan rilis yang dapat dibuka akun tersebut', async () => {
   const records = new Records(new Map())
-  const store: Store = { read: async action => action(records), write: async action => action(records) }
+  const store: Store = { read: async action => action(records), write: async action => action(records), logs: memoryLogs() }
   const password = 'AkunKatalog!2026'
   const passwordHash = await hash(password, { algorithm: Algorithm.Argon2id })
   for (const [id, role] of [['admin', 'admin'], ['reader', 'reader'], ['other', 'reader'], ['operator', 'operator']] as const) {
@@ -116,7 +116,7 @@ test('rincian assignment menyimpan nama berulang dan kosong dengan akses pengelo
   for (const [id, role] of [['admin', 'admin'], ['operator', 'operator']] as const) {
     records.put<User>(`user:${id}`, { id, role, tenant: 'sumbar', email: `${id}@demo.test`, name: id, hash: passwordHash })
   }
-  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records) })
+  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records), logs: memoryLogs() })
   const login = async (id: string) => ({ session: (await monitoring.login(`${id}@demo.test`, password, 'test')).session })
   const admin = await login('admin')
   const operator = await login('operator')
@@ -147,7 +147,7 @@ test('baseline delta tetap muncul saat pembaruan intra-hari maupun setelah perub
   const password = 'DeltaUji!2026'
   const passwordHash = await hash(password, { algorithm: Algorithm.Argon2id })
   records.put<User>('user:admin', { id: 'admin', role: 'admin', tenant: 'sumbar', email: 'admin@demo.test', name: 'Admin', hash: passwordHash })
-  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records) })
+  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records), logs: memoryLogs() })
   const admin = { session: (await monitoring.login('admin@demo.test', password, 'test')).session }
   const created = await monitoring.create(admin, 'custom', 'Uji Delta')
   const dashboard = records.get<Dashboard>(`dashboard:${created.id}`)!

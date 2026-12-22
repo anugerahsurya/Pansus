@@ -37,6 +37,11 @@ function RequireSession() {
   return <Navigate to={pathname === '/' && !search ? '/masuk' : '/masuk?' + new URLSearchParams({ lanjut: pathname + search })} replace />
 }
 
+function Home() {
+  const { user } = useAuth()
+  return user?.role === 'petugas' ? <Navigate to="/katalog" replace /> : <Reader demo />
+}
+
 function App() {
   const [user, setUser] = useState<Account | null>()
   const location = useLocation()
@@ -54,7 +59,7 @@ function App() {
     <Route path="/d/:slug" element={<Reader />} />
     <Route path="/:slug" element={<Reader />} />
     <Route element={<RequireSession />}>
-      <Route path="/" element={<Reader demo />} />
+      <Route path="/" element={<Home />} />
       <Route path="/katalog" element={<Catalog />} />
       <Route path="/template" element={<Templates />} />
       <Route path="/panduan" element={<Guide />} />

@@ -224,7 +224,7 @@ export type Notice = { code: string; message: string; location?: string }
 export type UploadRepair = { column: string; location: string; value: string }
 export type UploadMapping = { sheet?: string; headerRow?: number; jsonPath?: string; stopRow?: number; region?: string; identityColumns?: [string, string]; columns?: Record<string, string>;
   repair?: { fileHash: string; cells: UploadRepair[] } }
-export const templateIds = ['pes', 'susenas', 'assignment', 'custom'] as const
+export const templateIds = ['pes', 'susenas', 'assignment', 'custom', 'records'] as const
 export type TemplateId = typeof templateIds[number]
 export type ReleaseSummary = Condition & { id: string; version: number; createdAt: string }
 export type TrendPoint = { date: string; time: string; datasets: Record<string, Record<string, number>> }

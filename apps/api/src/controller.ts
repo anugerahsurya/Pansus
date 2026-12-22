@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { dateSchema, idSchema, templateIds, timeSchema, visibilitySchema, widgetWidths } from '../../../packages/contracts/index'
 import { csvAnalysisStream, type CsvAnalysisEvent } from '../../../packages/contracts/csv-analysis'
 import { avatarCount, memberRoles } from '../../../packages/contracts/accounts'
+import { accessActions, allocationMappingSchema, clientAccessActions } from '../../../packages/contracts/records'
 import { aggregate, sortRows } from '../../../packages/metrics/index'
 import { exampleFiles } from '../../../fixtures/synthetic/index'
 import { convertPdfToExcel } from '../../../packages/adapters/pdf'
@@ -13,6 +14,7 @@ import type { InputFile } from '../../../packages/adapters/index'
 import { fail } from './model'
 import { mappingsSchema, Monitoring, slugSchema, templateCatalog, uploadSchema, type Credentials } from './monitoring'
 import { Exports } from './exports'
+import { RecordsService } from './records'
 
 export function payload<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input)
@@ -38,6 +40,14 @@ const personName = z.string().trim().min(2).max(100)
 const policy = z.object({ dashboards: z.boolean(), users: z.boolean() })
 const secret = z.string().regex(/^[\w-]{43}$/)
 const reason = z.string().trim().min(3).max(300)
+const region = z.string().regex(/^\d{4}$/)
+const context = (req: Request) => ({ ip: req.ip ?? 'local', agent: req.get('user-agent') })
+const singleFile = (files: Express.Multer.File[] | undefined, message: string) => {
+  const file = files?.[0]
+  if (file?.fieldname !== 'file') fail(422, 'FILE_REQUIRED', message)
+  return { name: file.originalname.slice(0, 140), bytes: file.buffer }
+}
+const recordsUpload = AnyFilesInterceptor({ limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 6, fieldSize: 200_000, parts: 8 } })
 function uploadJson(value: string | undefined): unknown {
   if (!value) return undefined
   try { return JSON.parse(value) }
@@ -46,7 +56,7 @@ function uploadJson(value: string | undefined): unknown {
 
 @Controller()
 export class ControllerRoutes {
-  constructor(@Inject(Monitoring) private readonly app: Monitoring, @Inject(Exports) private readonly exports: Exports) {}
+  constructor(@Inject(Monitoring) private readonly app: Monitoring, @Inject(Exports) private readonly exports: Exports, @Inject(RecordsService) private readonly records: RecordsService) {}
 
   @Get('health') health() { return { ok: true } }
   @Get('catalog') catalog(@Req() req: Request) { return this.app.catalog(credentials(req)) }
@@ -68,8 +78,63 @@ export class ControllerRoutes {
       return ['progress', 'kpi', 'bars', 'donut', 'table', 'text', 'schedule', 'link'].map(type => ({ type, version: 1, widths: widgetWidths }))
     })
   }
-  @Get('d/:slug') report(@Req() req: Request, @Param('slug') slug: string, @Query('release') release?: string) {
-    return this.app.reader(credentials(req), slug, release)
+  @Get('d/:slug') async report(@Req() req: Request, @Param('slug') slug: string, @Query('release') release?: string) {
+    const report = await this.app.reader(credentials(req), slug, release)
+    void this.app.logView(credentials(req), report.id, req.ip ?? 'local', req.get('user-agent'))
+    return report
+  }
+  @Get('dashboards/:id/records/overview') recordsOverview(@Req() req: Request, @Param('id') id: string) {
+    return this.records.overview(credentials(req), id, context(req))
+  }
+  @Get('dashboards/:id/records') recordsPage(@Req() req: Request, @Param('id') id: string, @Query() query: unknown) {
+    const input = payload(z.object({
+      entity: idSchema.optional(), q: z.string().trim().max(120).optional(), unit: z.string().regex(/^(\d{16}|_)$/).optional(),
+      filters: z.string().max(2000).optional(), cursor: z.coerce.number().int().min(0).default(0),
+    }), query)
+    const filters = input.filters ? payload(z.record(z.string().max(120), z.string().max(120)), uploadJson(input.filters)) : undefined
+    return this.records.page(credentials(req), id, { ...input, filters }, context(req))
+  }
+  @Post('dashboards/:id/access-events') accessEvent(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    const input = payload(z.object({ action: z.enum(clientAccessActions), detail: z.record(z.string().max(40), z.string().max(160)).optional() }), body)
+    return this.records.event(credentials(req), id, input.action, input.detail, context(req))
+  }
+  @Get('admin/dashboards/:id/access-logs') accessLogs(@Req() req: Request, @Param('id') id: string, @Query() query: unknown) {
+    const input = payload(z.object({ before: z.string().max(40).optional(), action: z.enum(accessActions).optional(), q: z.string().trim().max(100).optional() }), query)
+    return this.records.logs(credentials(req), id, input)
+  }
+  @Get('admin/dashboards/:id/records/status') recordsStatus(@Req() req: Request, @Param('id') id: string) {
+    return this.records.status(credentials(req), id)
+  }
+  @Post('admin/dashboards/:id/records/inspect')
+  @UseInterceptors(recordsUpload)
+  recordsInspect(@Req() req: Request, @Param('id') id: string, @UploadedFiles() files: Express.Multer.File[]) {
+    return this.records.inspect(credentials(req), id, singleFile(files, 'Pilih satu workbook data rincian.'))
+  }
+  @Post('admin/dashboards/:id/records')
+  @UseInterceptors(recordsUpload)
+  recordsSave(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const input = payload(z.object({ schema: z.string().max(200_000), date: dateSchema, time: timeSchema, password }), body)
+    return this.records.save(credentials(req), id, singleFile(files, 'Pilih satu workbook data rincian.'), uploadJson(input.schema), { date: input.date, time: input.time }, input.password, context(req))
+  }
+  @Post('admin/dashboards/:id/allocation/review')
+  @UseInterceptors(recordsUpload)
+  allocationReview(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const input = payload(z.object({ mapping: z.string().max(4000).optional() }), body)
+    const mapping = input.mapping ? payload(allocationMappingSchema.partial(), uploadJson(input.mapping)) : {}
+    return this.records.reviewAllocation(credentials(req), id, singleFile(files, 'Pilih berkas alokasi petugas.'), mapping)
+  }
+  @Post('admin/dashboards/:id/allocation')
+  @UseInterceptors(recordsUpload)
+  allocationSave(@Req() req: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files: Express.Multer.File[]) {
+    const input = payload(z.object({ mapping: z.string().max(4000).optional(), password, newPassword: newPassword.optional() }), body)
+    const mapping = input.mapping ? payload(allocationMappingSchema.partial(), uploadJson(input.mapping)) : {}
+    return this.records.saveAllocation(credentials(req), id, singleFile(files, 'Pilih berkas alokasi petugas.'), mapping, input, context(req))
+  }
+  @Delete('admin/dashboards/:id/allocation/:email') allocationRemove(@Req() req: Request, @Param('id') id: string, @Param('email') email: string) {
+    return this.records.removeOfficer(credentials(req), id, payload(z.email().max(100), email))
+  }
+  @Patch('admin/dashboards/:id/managers/:member') managers(@Req() req: Request, @Param('id') id: string, @Param('member') member: string, @Body() body: unknown) {
+    return this.app.setManager(credentials(req), id, member, payload(z.object({ enabled: z.boolean() }), body).enabled)
   }
   @Post('d/:slug/wake') wake(@Req() req: Request, @Param('slug') slug: string, @Query('release') release?: string) {
     return this.app.wakeReader(credentials(req), slug, release)
@@ -138,11 +203,11 @@ export class ControllerRoutes {
   }
   @Get('admin/members') members(@Req() req: Request) { return this.app.members(credentials(req)) }
   @Post('admin/members') addMember(@Req() req: Request, @Body() body: unknown) {
-    return this.app.createMember(credentials(req), payload(z.object({ name: personName, email: z.email().max(100).transform(email => email.toLowerCase()), role: memberRole, password: newPassword }), body))
+    return this.app.createMember(credentials(req), payload(z.object({ name: personName, email: z.email().max(100).transform(email => email.toLowerCase()), role: memberRole, password: newPassword, region: region.optional().or(z.literal('').transform(() => undefined)) }), body))
   }
   @Patch('admin/members/:id/role') memberRole(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
-    const input = payload(z.object({ role: memberRole, expectedRole: memberRole }), body)
-    return this.app.changeRole(credentials(req), id, input.role, input.expectedRole)
+    const input = payload(z.object({ role: memberRole, expectedRole: memberRole, region: region.optional() }), body)
+    return this.app.changeRole(credentials(req), id, input.role, input.expectedRole, input.region)
   }
   @Patch('admin/roles/superadmin') configureSuperadmin(@Req() req: Request, @Body() body: unknown) {
     const input = payload(z.object({ policy, expected: policy }), body)

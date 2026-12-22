@@ -9,6 +9,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { ControllerRoutes } from './controller'
 import { Exports } from './exports'
 import { Monitoring } from './monitoring'
+import { RecordsService } from './records'
 import { openStore } from './store'
 
 @Catch()
@@ -22,7 +23,7 @@ class Errors implements ExceptionFilter {
     const requestId = response.getHeader('x-request-id')
     if (status >= 500 && !(error instanceof HttpException)) console.error(`API ${requestId}:`, error instanceof Error ? error.name : 'Unexpected error')
     const known = detail && typeof detail === 'object' && 'code' in detail ? detail : null
-    const message = status === 413 ? 'Berkas terlalu besar. Maksimum 4 MB per slot.' : status === 404 ? 'Halaman tidak ditemukan.' : status >= 500 ? 'Terjadi gangguan pada layanan.' : 'Permintaan tidak dapat diproses.'
+    const message = status === 413 ? 'Berkas terlalu besar. Maksimum 4 MB per slot (20 MB untuk data rincian).' : status === 404 ? 'Halaman tidak ditemukan.' : status >= 500 ? 'Terjadi gangguan pada layanan.' : 'Permintaan tidak dapat diproses.'
     response.status(status).json({ code: 'REQUEST_FAILED', message, retryable: status >= 500, ...known, requestId })
   }
 }
@@ -32,7 +33,8 @@ export async function createApp({ serverless = false } = {}) {
   const monitoring = new Monitoring(store, { onDemandJobs: serverless })
   await monitoring.initialize()
   const exports = new Exports(monitoring)
-  @Module({ controllers: [ControllerRoutes], providers: [{ provide: Monitoring, useValue: monitoring }, { provide: Exports, useValue: exports }] })
+  const records = new RecordsService(monitoring)
+  @Module({ controllers: [ControllerRoutes], providers: [{ provide: Monitoring, useValue: monitoring }, { provide: Exports, useValue: exports }, { provide: RecordsService, useValue: records }] })
   class AppModule {}
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false })

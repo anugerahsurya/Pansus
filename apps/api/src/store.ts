@@ -14,6 +14,9 @@ export class Records {
   list<T>(prefix: string) {
     return [...this.values].filter(([key]) => key.startsWith(prefix)).map(([, value]) => value as T)
   }
+  entries<T>(prefix: string) {
+    return [...this.values].filter(([key]) => key.startsWith(prefix)) as [string, T][]
+  }
   put<T>(key: string, value: T) {
     this.values.set(key, value)
     this.changed.set(key, value)
@@ -23,28 +26,72 @@ export class Records {
     this.changed.set(key, undefined)
   }
 }
+export type AccessLog = {
+  id: string; at: string; tenant: string; dashboardId: string | null; userId: string | null; email: string | null;
+  role: string | null; action: string; detail?: Record<string, unknown>; ip?: string; agent?: string;
+}
+export type AccessLogQuery = { tenant: string; dashboardId?: string; action?: string; text?: string; before?: string; limit: number }
+export interface AccessLogs {
+  append(entry: AccessLog): Promise<void>
+  query(filter: AccessLogQuery): Promise<AccessLog[]>
+}
 export interface Store {
   objects?: Objects
+  logs: AccessLogs
   read<T>(action: (records: Records) => T): Promise<T>
   write<T>(action: (records: Records) => T): Promise<T>
 }
+export function memoryLogs(): AccessLogs {
+  const entries: AccessLog[] = []
+  return {
+    async append(entry) { entries.push(entry) },
+    async query(filter) { return entries.filter(entry => matchesLog(entry, filter)).sort((a, b) => b.at.localeCompare(a.at)).slice(0, filter.limit) },
+  }
+}
+// Audit trails are append-only and never read back through Records, so bulk loads skip them.
+const skipOnLoad = 'audit:'
+const matchesLog = (entry: AccessLog, filter: AccessLogQuery) => entry.tenant === filter.tenant &&
+  (!filter.dashboardId || entry.dashboardId === filter.dashboardId) && (!filter.action || entry.action === filter.action) &&
+  (!filter.before || entry.at < filter.before) &&
+  (!filter.text || `${entry.email ?? ''} ${JSON.stringify(entry.detail ?? {})}`.toLowerCase().includes(filter.text.toLowerCase()))
 
 class LocalStore implements Store {
   private readonly db: DatabaseSync
+  private cache?: { version: number; entries: Map<string, unknown> }
+  readonly logs: AccessLogs
   constructor(file: string) {
     mkdirSync(dirname(file), { recursive: true })
     this.db = new DatabaseSync(file)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000; CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, body TEXT NOT NULL)')
+    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000; CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS access_logs (id TEXT PRIMARY KEY, at TEXT NOT NULL, tenant TEXT NOT NULL, dashboard_id TEXT, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS access_logs_dashboard ON access_logs (tenant, dashboard_id, at)`)
+    const db = this.db
+    this.logs = {
+      async append(entry) {
+        db.prepare('INSERT INTO access_logs (id, at, tenant, dashboard_id, body) VALUES (?, ?, ?, ?, ?)').run(entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry))
+      },
+      async query(filter) {
+        const rows = db.prepare(`SELECT body FROM access_logs WHERE tenant = ? ${filter.dashboardId ? 'AND dashboard_id = ?' : ''} ${filter.before ? 'AND at < ?' : ''} ORDER BY at DESC LIMIT ?`)
+          .all(...[filter.tenant, filter.dashboardId, filter.before].filter((item): item is string => Boolean(item)), filter.text || filter.action ? 5000 : filter.limit)
+        return rows.map(row => JSON.parse(String(row.body)) as AccessLog).filter(entry => matchesLog(entry, filter)).slice(0, filter.limit)
+      },
+    }
   }
-  private records() {
-    const rows = this.db.prepare('SELECT key, body FROM records').all()
-    return new Records(new Map(rows.map(row => [String(row.key), JSON.parse(String(row.body))])))
+  private version() { return Number((this.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version) }
+  private load() {
+    const rows = this.db.prepare(`SELECT key, body FROM records WHERE key NOT LIKE '${skipOnLoad}%'`).all()
+    return new Map(rows.map(row => [String(row.key), JSON.parse(String(row.body))]))
   }
-  async read<T>(action: (records: Records) => T) { return action(this.records()) }
+  // data_version changes whenever another connection (for example the worker) commits.
+  async read<T>(action: (records: Records) => T) {
+    const version = this.version()
+    if (!this.cache || this.cache.version !== version) this.cache = { version, entries: this.load() }
+    return action(new Records(new Map(this.cache.entries)))
+  }
   async write<T>(action: (records: Records) => T) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const records = this.records()
+      const records = new Records(this.load())
       const result = action(records)
       const upsert = this.db.prepare('INSERT INTO records (key, body) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET body = excluded.body')
       const remove = this.db.prepare('DELETE FROM records WHERE key = ?')
@@ -53,6 +100,7 @@ class LocalStore implements Store {
         else upsert.run(key, JSON.stringify(value))
       }
       this.db.exec('COMMIT')
+      this.cache = undefined
       return result
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -64,12 +112,26 @@ class LocalStore implements Store {
 class MongoStore implements Store {
   private readonly collection: Collection<Entry>
   readonly objects?: Objects
+  readonly logs: AccessLogs
   constructor(private readonly client: MongoClient, database: Db, serverless: boolean) {
     this.collection = database.collection<Entry>('monitoring_records')
     if (serverless && !process.env.S3_BUCKET) this.objects = mongoObjects(database)
+    const logs = database.collection<AccessLog & { _id: string }>('monitoring_access_logs')
+    void logs.createIndex({ tenant: 1, dashboardId: 1, at: -1 }).catch(() => {})
+    this.logs = {
+      async append(entry) { await logs.insertOne({ ...entry, _id: entry.id }) },
+      async query(filter) {
+        const query: Record<string, unknown> = { tenant: filter.tenant }
+        if (filter.dashboardId) query.dashboardId = filter.dashboardId
+        if (filter.action) query.action = filter.action
+        if (filter.before) query.at = { $lt: filter.before }
+        const rows = await logs.find(query, { projection: { _id: 0 } }).sort({ at: -1 }).limit(filter.text ? 5000 : filter.limit).toArray()
+        return rows.filter(entry => matchesLog(entry, filter)).slice(0, filter.limit)
+      },
+    }
   }
   private async records(session?: ClientSession) {
-    const entries = await this.collection.find({ _id: { $ne: '_serialization' } }, { session }).toArray()
+    const entries = await this.collection.find({ _id: { $ne: '_serialization', $not: new RegExp('^' + skipOnLoad) } }, { session }).toArray()
     return new Records(new Map(entries.map(entry => [entry._id, entry.value])))
   }
   async read<T>(action: (records: Records) => T) { return action(await this.records()) }
@@ -108,9 +170,24 @@ function postgresObjects(pool: Pool): Objects {
 
 class PostgresStore implements Store {
   readonly objects?: Objects
+  readonly logs: AccessLogs
   private cache: { revision: string; entries: [string, unknown][] } | null = null
   constructor(private readonly pool: Pool, serverless: boolean) {
     if (serverless && !process.env.S3_BUCKET) this.objects = postgresObjects(pool)
+    this.logs = {
+      async append(entry) {
+        await pool.query('INSERT INTO monitoring_access_logs (id, at, tenant, dashboard_id, body) VALUES ($1, $2, $3, $4, $5)', [entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry)])
+      },
+      async query(filter) {
+        const params: unknown[] = [filter.tenant]
+        let where = 'tenant = $1'
+        if (filter.dashboardId) { params.push(filter.dashboardId); where += ` AND dashboard_id = $${params.length}` }
+        if (filter.before) { params.push(filter.before); where += ` AND at < $${params.length}` }
+        params.push(filter.text || filter.action ? 5000 : filter.limit)
+        const { rows } = await pool.query<{ body: AccessLog }>(`SELECT body FROM monitoring_access_logs WHERE ${where} ORDER BY at DESC LIMIT $${params.length}`, params)
+        return rows.map(row => row.body).filter(entry => matchesLog(entry, filter)).slice(0, filter.limit)
+      },
+    }
   }
   private async records(client?: PoolClient) {
     const runner = client ?? this.pool
@@ -120,7 +197,7 @@ class PostgresStore implements Store {
       if (currentRev === this.cache.revision) return new Records(new Map(this.cache.entries))
     }
     const { rows } = await runner.query<{ key: string; value: unknown }>(
-      "SELECT key, value FROM monitoring_records",
+      `SELECT key, value FROM monitoring_records WHERE key NOT LIKE '${skipOnLoad}%'`,
     )
     let rev = '0'
     const entries: [string, unknown][] = []
@@ -213,9 +290,15 @@ function appsScriptObjects(url: string, token: string | undefined): Objects {
 
 class AppsScriptStore implements Store {
   readonly objects?: Objects
+  readonly logs: AccessLogs
   private cache: { revision: string; entries: [string, unknown][] } | null = null
   constructor(private readonly url: string, private readonly token: string | undefined, serverless: boolean) {
     if (serverless && !process.env.S3_BUCKET) this.objects = appsScriptObjects(url, token)
+    this.logs = {
+      append: async entry => { await this.write(records => records.put('accesslog:' + entry.at + ':' + entry.id, entry)) },
+      query: filter => this.read(records => records.list<AccessLog>('accesslog:').filter(entry => matchesLog(entry, filter))
+        .sort((a, b) => b.at.localeCompare(a.at)).slice(0, filter.limit)),
+    }
   }
   private async records(forceFresh = false) {
     if (!forceFresh && this.cache) {
@@ -266,6 +349,8 @@ export async function openStore({ serverless = false } = {}): Promise<Store> {
     try {
       await pool.query('CREATE TABLE IF NOT EXISTS monitoring_records (key TEXT PRIMARY KEY, value JSONB NOT NULL)')
       await pool.query('CREATE TABLE IF NOT EXISTS monitoring_objects (key TEXT PRIMARY KEY, data BYTEA NOT NULL)')
+      await pool.query('CREATE TABLE IF NOT EXISTS monitoring_access_logs (id TEXT PRIMARY KEY, at TEXT NOT NULL, tenant TEXT NOT NULL, dashboard_id TEXT, body JSONB NOT NULL)')
+      await pool.query('CREATE INDEX IF NOT EXISTS monitoring_access_logs_dashboard ON monitoring_access_logs (tenant, dashboard_id, at DESC)')
       return new PostgresStore(pool, serverless)
     } catch (error) {
       await pool.end().catch(() => {})
