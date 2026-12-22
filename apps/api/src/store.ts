@@ -348,9 +348,21 @@ class AppsScriptStore implements Store {
   }
 }
 
+function normalizePgUri(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim())
+    parsed.searchParams.delete('sslmode')
+    parsed.searchParams.delete('uselibpqcompat')
+    return parsed.toString()
+  } catch {
+    return raw.trim()
+  }
+}
+
 export async function openStore({ serverless = false } = {}): Promise<Store> {
-  const pgUri = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL
-  if (pgUri) {
+  const rawPgUri = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL
+  if (rawPgUri) {
+    const pgUri = normalizePgUri(rawPgUri)
     const pool = new Pool({
       connectionString: pgUri,
       ssl: /localhost|127\.0\.0\.1/.test(pgUri) ? false : { rejectUnauthorized: false },

@@ -19,7 +19,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     express(req, res)
   } catch (error) {
     server = undefined
-    console.error('Pansus API initialization:', error instanceof Error ? error.name : 'Unexpected error')
+    const detail = error instanceof Error ? `${error.name} (${(error as { code?: string }).code ?? 'no-code'}): ${error.message}` : 'Unexpected error'
+    console.error('Pansus API initialization:', detail)
     if (res.headersSent) { res.end(); return }
     res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify({ code: 'API_UNAVAILABLE', message: 'Layanan Pansus belum dapat terhubung ke penyimpanan.', retryable: true }))
