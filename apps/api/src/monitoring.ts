@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { hash as passwordHash, verify, Algorithm } from '@node-rs/argon2'
 import { z } from 'zod'
@@ -196,6 +196,8 @@ function snapshotData(definition: Definition, snapshot: Snapshot, publicOnly: bo
 }
 const publicDefinition = (definition: Definition): Definition => ({ ...definition, datasets: definition.datasets.map(({ join: _join, ...dataset }) => ({ ...dataset, fields: activeFields(dataset).filter(field => field.public).map(({ aliases: _aliases, ...field }) => ({ ...field, aliases: [] })) })) })
 
+const wibDay = (iso: string) => new Date(new Date(iso).getTime() + 7 * 3600_000).toISOString().slice(0, 10)
+
 export class Monitoring {
   private readonly attempts = new Map<string, { count: number; until: number }>()
   readonly objects: Objects
@@ -270,9 +272,20 @@ export class Monitoring {
     if (++value.count > limit) fail(429, 'RATE_LIMIT', 'Terlalu banyak permintaan. Tunggu sebentar.')
     this.attempts.set('events:' + key, value)
   }
-  // Access logs never block the request they describe.
+  // Access logs never block the request they describe. One row per user, dashboard and action keeps the
+  // log small: repeats on the same WIB day are skipped, and a later day updates that row instead of adding one.
   log(entry: Omit<AccessLog, 'id' | 'at'>) {
-    this.store.logs.append({ ...entry, id: randomUUID(), at: now(), agent: entry.agent?.slice(0, 200) }).catch(error => console.error('ACCESS_LOG_FAILED', error instanceof Error ? error.message : error))
+    const at = now()
+    const actor = entry.userId ?? `anon:${entry.ip ?? '-'}`
+    const id = createHash('sha256').update([entry.tenant, entry.dashboardId ?? '-', actor, entry.action].join('|')).digest('hex').slice(0, 32)
+    void (async () => {
+      const previous = await this.store.logs.get(id)
+      if (previous && wibDay(previous.at) === wibDay(at)) return
+      await this.store.logs.put({
+        ...entry, id, at, agent: entry.agent?.slice(0, 200),
+        firstAt: previous?.firstAt ?? previous?.at ?? at, days: (previous?.days ?? (previous ? 1 : 0)) + 1,
+      })
+    })().catch(error => console.error('ACCESS_LOG_FAILED', error instanceof Error ? error.message : error))
   }
   async logView(credentials: Credentials, dashboardId: string, ip: string, agent?: string) {
     const entry = await this.store.read(db => {

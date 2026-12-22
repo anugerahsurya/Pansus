@@ -496,7 +496,7 @@ export function AllocationPanel({ detail }: { detail: DashboardDetail }) {
 }
 
 /* Studio: access log per dashboard. */
-type LogEntry = { id: string; at: string; email: string | null; role: string | null; action: AccessAction; detail?: Record<string, unknown>; ip?: string; agent?: string }
+type LogEntry = { id: string; at: string; email: string | null; role: string | null; action: AccessAction; detail?: Record<string, unknown>; ip?: string; agent?: string ; firstAt?: string; days?: number }
 const alarming = new Set<AccessAction>(['screenshot_key', 'print', 'copy'])
 function describe(entry: LogEntry) {
   const detail = entry.detail ?? {}
@@ -534,16 +534,16 @@ export function AccessLogPanel({ id }: { id: string }) {
   }, [id, action, search])
   useEffect(() => { void load() }, [load])
   return <section className="panel studio-panel wide">
-    <div className="panel-heading"><div><h2>Log akses</h2><p>Siapa membuka dashboard ini, apa yang dicari, dan tangkapan layar yang terdeteksi. Waktu dalam WIB.</p></div></div>
+    <div className="panel-heading"><div><h2>Log akses</h2><p>Siapa membuka dashboard ini, apa yang dicari, dan tangkapan layar yang terdeteksi. Satu baris per akun dan aktivitas: aktivitas yang sama pada hari yang sama dicatat sekali, dan hari berikutnya memperbarui baris itu. Waktu dalam WIB.</p></div></div>
     <div className="records-toolbar">
       <label className="search records-search"><Search size={17} aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Cari email atau rincian" aria-label="Cari log" /></label>
       <Select ariaLabel="Jenis aktivitas" value={action} onChange={setAction} options={[{ value: '', label: 'Semua aktivitas' }, ...Object.entries(accessActionLabels).filter(([key]) => key !== 'login').map(([value, label]) => ({ value, label }))]} />
     </div>
     {error && <Alert>{error}</Alert>}
     {entries.length ? <div className="table-scroll" role="region" aria-label="Log akses" tabIndex={0}><table className="plain-table">
-      <thead><tr><th scope="col">Waktu</th><th scope="col">Akun</th><th scope="col">Aktivitas</th><th scope="col">Rincian</th><th scope="col">Perangkat</th></tr></thead>
+      <thead><tr><th scope="col">Terakhir</th><th scope="col">Akun</th><th scope="col">Aktivitas</th><th scope="col">Rincian</th><th scope="col">Perangkat</th></tr></thead>
       <tbody>{entries.map(entry => <tr key={entry.id} className={alarming.has(entry.action) ? 'is-alarming' : undefined}>
-        <td>{dateTime(entry.at)}</td>
+        <td><span className="stacked"><span>{dateTime(entry.at)}</span>{entry.firstAt && entry.firstAt !== entry.at && <small>Pertama {dateTime(entry.firstAt)} · {entry.days ?? 1} hari</small>}</span></td>
         <th scope="row"><span className="stacked"><span>{entry.email ?? 'Tanpa akun'}</span><small>{entry.role && entry.role in roleLabels ? roleLabels[entry.role as Role] : entry.role ?? ''}</small></span></th>
         <td><span className="category-badge" data-tone={alarming.has(entry.action) ? 'danger' : entry.action === 'notice_ack' ? 'success' : '0'}>{accessActionLabels[entry.action] ?? entry.action}</span></td>
         <td className="wrap-cell">{describe(entry)}</td>

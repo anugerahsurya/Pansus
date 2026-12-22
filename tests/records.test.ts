@@ -111,3 +111,28 @@ test('data rincian hanya terbuka sesuai alokasi Sub-SLS dan setiap akses tercata
   for (const action of ['records_view', 'search', 'screenshot_key']) assert.ok(actions.includes(action), action)
   assert.ok(!JSON.stringify(entries).includes('1309000000000011'), 'NIK lengkap tidak boleh masuk log')
 })
+
+test('log akses: satu baris per akun dan aktivitas, sekali per hari, hari berikutnya memperbarui baris', async () => {
+  const logs = memoryLogs()
+  const records = new Records(new Map())
+  const store: Store = { read: async action => action(records), write: async action => action(records), logs }
+  const monitoring = new Monitoring(store)
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  const entry = { tenant: 't', dashboardId: 'd', userId: 'u', email: 'u@example.test', role: 'petugas', action: 'records_view' }
+  monitoring.log(entry); await settle()
+  monitoring.log({ ...entry, detail: { kedua: true } }); await settle()
+  monitoring.log({ ...entry, userId: 'lain' }); await settle()
+  let rows = await logs.query({ tenant: 't', dashboardId: 'd', limit: 50 })
+  assert.equal(rows.length, 2, 'aktivitas sama di hari yang sama tidak menambah baris')
+  const mine = rows.find(row => row.userId === 'u')!
+  assert.equal(mine.detail, undefined, 'pengulangan di hari yang sama dilewati')
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString()
+  await logs.put({ ...mine, at: yesterday, firstAt: yesterday, days: 1 })
+  monitoring.log({ ...entry, detail: { hariBaru: true } }); await settle()
+  rows = await logs.query({ tenant: 't', dashboardId: 'd', limit: 50 })
+  const updated = rows.find(row => row.userId === 'u')!
+  assert.equal(rows.length, 2, 'hari berbeda memperbarui baris yang sama')
+  assert.equal(updated.days, 2)
+  assert.equal(updated.firstAt, yesterday)
+  assert.deepEqual(updated.detail, { hariBaru: true })
+})

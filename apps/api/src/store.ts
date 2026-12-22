@@ -29,10 +29,13 @@ export class Records {
 export type AccessLog = {
   id: string; at: string; tenant: string; dashboardId: string | null; userId: string | null; email: string | null;
   role: string | null; action: string; detail?: Record<string, unknown>; ip?: string; agent?: string;
+  // One row per user, dashboard and action: firstAt is the first time, days counts the distinct days seen.
+  firstAt?: string; days?: number;
 }
 export type AccessLogQuery = { tenant: string; dashboardId?: string; action?: string; text?: string; before?: string; limit: number }
 export interface AccessLogs {
-  append(entry: AccessLog): Promise<void>
+  get(id: string): Promise<AccessLog | undefined>
+  put(entry: AccessLog): Promise<void>
   query(filter: AccessLogQuery): Promise<AccessLog[]>
 }
 export interface Store {
@@ -44,7 +47,8 @@ export interface Store {
 export function memoryLogs(): AccessLogs {
   const entries: AccessLog[] = []
   return {
-    async append(entry) { entries.push(entry) },
+    async get(id) { return entries.find(entry => entry.id === id) },
+    async put(entry) { const index = entries.findIndex(item => item.id === entry.id); if (index >= 0) entries[index] = entry; else entries.push(entry) },
     async query(filter) { return entries.filter(entry => matchesLog(entry, filter)).sort((a, b) => b.at.localeCompare(a.at)).slice(0, filter.limit) },
   }
 }
@@ -67,8 +71,12 @@ class LocalStore implements Store {
       CREATE INDEX IF NOT EXISTS access_logs_dashboard ON access_logs (tenant, dashboard_id, at)`)
     const db = this.db
     this.logs = {
-      async append(entry) {
-        db.prepare('INSERT INTO access_logs (id, at, tenant, dashboard_id, body) VALUES (?, ?, ?, ?, ?)').run(entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry))
+      async get(id) {
+        const row = db.prepare('SELECT body FROM access_logs WHERE id = ?').get(id) as { body: string } | undefined
+        return row ? JSON.parse(String(row.body)) as AccessLog : undefined
+      },
+      async put(entry) {
+        db.prepare('INSERT INTO access_logs (id, at, tenant, dashboard_id, body) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at, body = excluded.body').run(entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry))
       },
       async query(filter) {
         const rows = db.prepare(`SELECT body FROM access_logs WHERE tenant = ? ${filter.dashboardId ? 'AND dashboard_id = ?' : ''} ${filter.before ? 'AND at < ?' : ''} ORDER BY at DESC LIMIT ?`)
@@ -119,7 +127,8 @@ class MongoStore implements Store {
     const logs = database.collection<AccessLog & { _id: string }>('monitoring_access_logs')
     void logs.createIndex({ tenant: 1, dashboardId: 1, at: -1 }).catch(() => {})
     this.logs = {
-      async append(entry) { await logs.insertOne({ ...entry, _id: entry.id }) },
+      async get(id) { return await logs.findOne({ _id: id }, { projection: { _id: 0 } }) ?? undefined },
+      async put(entry) { await logs.replaceOne({ _id: entry.id }, entry, { upsert: true }) },
       async query(filter) {
         const query: Record<string, unknown> = { tenant: filter.tenant }
         if (filter.dashboardId) query.dashboardId = filter.dashboardId
@@ -175,8 +184,12 @@ class PostgresStore implements Store {
   constructor(private readonly pool: Pool, serverless: boolean) {
     if (serverless && !process.env.S3_BUCKET) this.objects = postgresObjects(pool)
     this.logs = {
-      async append(entry) {
-        await pool.query('INSERT INTO monitoring_access_logs (id, at, tenant, dashboard_id, body) VALUES ($1, $2, $3, $4, $5)', [entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry)])
+      async get(id) {
+        const { rows } = await pool.query<{ body: AccessLog }>('SELECT body FROM monitoring_access_logs WHERE id = $1', [id])
+        return rows[0]?.body
+      },
+      async put(entry) {
+        await pool.query('INSERT INTO monitoring_access_logs (id, at, tenant, dashboard_id, body) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, body = EXCLUDED.body', [entry.id, entry.at, entry.tenant, entry.dashboardId, JSON.stringify(entry)])
       },
       async query(filter) {
         const params: unknown[] = [filter.tenant]
@@ -295,7 +308,8 @@ class AppsScriptStore implements Store {
   constructor(private readonly url: string, private readonly token: string | undefined, serverless: boolean) {
     if (serverless && !process.env.S3_BUCKET) this.objects = appsScriptObjects(url, token)
     this.logs = {
-      append: async entry => { await this.write(records => records.put('accesslog:' + entry.at + ':' + entry.id, entry)) },
+      get: id => this.read(records => records.get<AccessLog>('accesslog:' + id)),
+      put: async entry => { await this.write(records => records.put('accesslog:' + entry.id, entry)) },
       query: filter => this.read(records => records.list<AccessLog>('accesslog:').filter(entry => matchesLog(entry, filter))
         .sort((a, b) => b.at.localeCompare(a.at)).slice(0, filter.limit)),
     }
