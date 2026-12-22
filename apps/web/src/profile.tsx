@@ -177,6 +177,16 @@ function MemberDirectory({ user }: { user: Account }) {
   const [regionDrafts, setRegionDrafts] = useState<Record<string, string>>({})
   const [sort, setSort] = useState<{ key: MemberColumn; descending: boolean }>({ key: 'name', descending: false })
   const [notice, setNotice] = useState<{ error?: boolean; message: string }>()
+  const [resetTarget, setResetTarget] = useState<Account | null>(null)
+  const [resetPassword, setResetPassword] = useState('')
+  const canResetMember = (member: Account) => {
+    if (member.role === 'developer' || member.id === user.id) return false
+    if (user.role === 'developer') return true
+    if (user.role === 'superadmin') return ['petugas', 'kabadmin', 'operator', 'reader', 'admin'].includes(member.role)
+    if (user.role === 'kabadmin') return member.region === user.region && (member.role === 'petugas' || member.role === 'reader')
+    return false
+  }
+  const showPasswordActions = !manageRoles && (user.role === 'developer' || user.role === 'superadmin' || user.role === 'kabadmin')
   const roles = memberRoles.filter(role => user.permissions.roles || (user.role === 'kabadmin' ? role === 'petugas' || role === 'reader' : role === 'reader' || role === 'operator' || role === 'petugas' || role === 'kabadmin'))
   const needsRegion = regionalRoles.includes(newRole) && user.role !== 'kabadmin'
   const members = data?.members.toSorted((a, b) => {
@@ -254,7 +264,7 @@ function MemberDirectory({ user }: { user: Account }) {
                 {label} <Icon size={14} aria-hidden="true" />
               </button>
             </th>
-          })}{manageRoles && <th scope="col">Tindakan</th>}</tr></thead>
+          })}{(manageRoles || showPasswordActions) && <th scope="col">Tindakan</th>}</tr></thead>
           <tbody>{members.map(member => <tr key={member.id}>
             <th scope="row"><span className="member-name"><Avatar number={member.avatar} size={28} /><span>{member.name}</span></span></th>
             <td className="member-email">{member.email}</td>
@@ -272,9 +282,33 @@ function MemberDirectory({ user }: { user: Account }) {
                 {regionalRoles.includes(roleDrafts[member.id] ?? member.role) && <Select name="region" ariaLabel={`Wilayah ${member.name}`} value={regionDrafts[member.id] ?? member.region ?? ''} placeholder="Pilih wilayah" options={regionOptions} onChange={value => setRegionDrafts(current => ({ ...current, [member.id]: value }))} />}
                 <button className="button compact-btn" disabled={saving || loading}>Simpan role</button>
               </form> : '—'}</td>}
+            {showPasswordActions && <td>{canResetMember(member) ? <button type="button" className="button subtle compact-btn" disabled={saving || loading} onClick={() => { setResetTarget(member); setResetPassword('') }}>Atur sandi</button> : <span className="muted-text">—</span>}</td>}
           </tr>)}</tbody></table>
         </div> : <p className="empty-inline">Belum ada pengguna.</p>}
       </section>
+      {resetTarget && <dialog open className="csv-progress-dialog" aria-labelledby="reset-pw-title">
+        <form className="form-stack" onSubmit={event => {
+          event.preventDefault()
+          const target = resetTarget
+          const pw = resetPassword
+          void submit(async () => {
+            await api(`/admin/members/${target.id}/password`, 'PATCH', { password: pw })
+            setResetTarget(null)
+            setResetPassword('')
+          }, `Kata sandi ${target.name} berhasil diperbarui.`)
+        }}>
+          <h2 id="reset-pw-title">Atur kata sandi pengguna</h2>
+          <p className="muted-text"><strong>{resetTarget.name}</strong> ({resetTarget.email}) · {roleLabels[resetTarget.role]}{resetTarget.region ? ` · ${regionLabel(resetTarget.region)}` : ''}</p>
+          <label>Kata sandi baru
+            <PasswordInput value={resetPassword} onChange={event => setResetPassword(event.target.value)} autoComplete="new-password" minLength={12} maxLength={200} required />
+            <small className="muted-text">Minimal 12 karakter. Sesi login lama pengguna akan otomatis berakhir.</small>
+          </label>
+          <div className="actions">
+            <button type="submit" className="button primary" disabled={saving || resetPassword.length < 12}>{saving ? 'Menyimpan…' : 'Simpan kata sandi'}</button>
+            <button type="button" className="button subtle" disabled={saving} onClick={() => { setResetTarget(null); setResetPassword('') }}>Batal</button>
+          </div>
+        </form>
+      </dialog>}
     </div>}
   </>
 }

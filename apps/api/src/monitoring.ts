@@ -412,6 +412,32 @@ export class Monitoring {
       return account(db, next)
     })
   }
+  async resetMemberPassword(credentials: Credentials, id: string, nextPassword: string) {
+    const check = (db: Records) => {
+      const user = this.requireUser(db, credentials)
+      const access = permissions(db, user)
+      if (!access.users) fail(403, 'FORBIDDEN', 'Anda tidak punya izin mengatur kata sandi pengguna.')
+      const member = db.get<User>(userKey(id))
+      if (!member || member.tenant !== user.tenant) fail(404, 'NOT_FOUND', 'Pengguna tidak ditemukan.')
+      if (member.role === 'developer') fail(403, 'FORBIDDEN', 'Kata sandi developer hanya dapat diubah oleh akun sendiri.')
+      const canReset =
+        user.role === 'developer'
+        || (user.role === 'superadmin' && ['petugas', 'kabadmin', 'operator', 'reader', 'admin'].includes(member.role))
+        || (user.role === 'kabadmin' && member.region === user.region && (member.role === 'petugas' || member.role === 'reader'))
+      if (!canReset) fail(403, 'FORBIDDEN', 'Anda tidak punya izin mengatur kata sandi pengguna di wilayah atau peran ini.')
+      return { user, member }
+    }
+    await this.store.read(check)
+    const nextHash = await passwordHash(nextPassword, { algorithm: Algorithm.Argon2id })
+    return this.store.write(db => {
+      const { user, member } = check(db)
+      const passwordVersion = (member.passwordVersion ?? 0) + 1
+      const next = { ...member, hash: nextHash, passwordVersion }
+      db.put(userKey(member.id), next)
+      db.put('audit:' + token(), { user: user.id, tenant: user.tenant, action: 'member_password_reset', memberId: member.id, role: member.role, at: now() })
+      return { ok: true }
+    })
+  }
   async updateSuperadminPolicy(credentials: Credentials, policy: SuperadminPolicy, expected: SuperadminPolicy) {
     return this.store.write(db => {
       const user = this.requireUser(db, credentials)

@@ -174,3 +174,33 @@ test('baseline delta tetap muncul saat pembaruan intra-hari maupun setelah perub
   assert.equal(nextDay.baseline?.[dsId]?.rows[0]?.values[f1], 150)
   assert.deepEqual(nextDay.baselineCondition, { date: '2026-12-10', time: '11:30' })
 })
+
+test('developer dan superadmin dapat mengatur sandi petugas manapun, kabadmin hanya di wilayahnya', async () => {
+  const records = new Records(new Map())
+  const pw = 'RahasiaUji!2026'
+  const pwHash = await hash(pw, { algorithm: Algorithm.Argon2id })
+  records.put<User>('user:dev', { id: 'dev', tenant: 'sumbar', email: 'dev@demo.test', name: 'Dev', role: 'developer', hash: pwHash })
+  const monitoring = new Monitoring({ read: async action => action(records), write: async action => action(records), logs: memoryLogs() })
+  const dev = { session: (await monitoring.login('dev@demo.test', pw, 'test')).session }
+  await monitoring.updateSuperadminPolicy(dev, { dashboards: true, users: true }, { dashboards: true, users: false })
+  await monitoring.createMember(dev, { name: 'Superadmin', email: 'sa@demo.test', role: 'superadmin', password: pw })
+  await monitoring.createMember(dev, { name: 'Kab Pasaman', email: 'kab1309@demo.test', role: 'kabadmin', password: pw, region: '1309' })
+  const p1309 = await monitoring.createMember(dev, { name: 'Petugas 1309', email: 'p1309@demo.test', role: 'petugas', password: pw, region: '1309' })
+  const p1307 = await monitoring.createMember(dev, { name: 'Petugas 1307', email: 'p1307@demo.test', role: 'petugas', password: pw, region: '1307' })
+
+  const sa = { session: (await monitoring.login('sa@demo.test', pw, 'test')).session }
+  const kab1309 = { session: (await monitoring.login('kab1309@demo.test', pw, 'test')).session }
+  const oldSession = { session: (await monitoring.login('p1309@demo.test', pw, 'test')).session }
+
+  // Kabadmin 1309 boleh atur sandi petugas 1309, ditolak untuk petugas 1307
+  await monitoring.resetMemberPassword(kab1309, p1309.id, 'SandiBaruKab!2026')
+  await assert.rejects(monitoring.resetMemberPassword(kab1309, p1307.id, 'SandiBaruKab!2026'), { status: 403 })
+  assert.equal(await monitoring.me(oldSession), null, 'sesi lama petugas berakhir')
+  assert.ok((await monitoring.login('p1309@demo.test', 'SandiBaruKab!2026', 'test')).session)
+
+  // Superadmin & developer boleh atur sandi petugas wilayah manapun
+  await monitoring.resetMemberPassword(sa, p1307.id, 'SandiBaruSA!2026')
+  assert.ok((await monitoring.login('p1307@demo.test', 'SandiBaruSA!2026', 'test')).session)
+  await monitoring.resetMemberPassword(dev, p1307.id, 'SandiBaruDev!2026')
+  assert.ok((await monitoring.login('p1307@demo.test', 'SandiBaruDev!2026', 'test')).session)
+})

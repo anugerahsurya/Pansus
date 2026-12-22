@@ -209,6 +209,10 @@ export class ControllerRoutes {
     const input = payload(z.object({ role: memberRole, expectedRole: memberRole, region: region.optional() }), body)
     return this.app.changeRole(credentials(req), id, input.role, input.expectedRole, input.region)
   }
+  @Patch('admin/members/:id/password') memberPassword(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
+    const input = payload(z.object({ password: newPassword }), body)
+    return this.app.resetMemberPassword(credentials(req), id, input.password)
+  }
   @Patch('admin/roles/superadmin') configureSuperadmin(@Req() req: Request, @Body() body: unknown) {
     const input = payload(z.object({ policy, expected: policy }), body)
     return this.app.updateSuperadminPolicy(credentials(req), input.policy, input.expected)
