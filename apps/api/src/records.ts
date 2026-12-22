@@ -7,7 +7,7 @@ import {
   type RecordPartition, type RecordSchema, type RecordsMeta, type RecordsOverview, type RecordsPage, type StoredRecord,
 } from '../../../packages/contracts/records'
 import type { Condition } from '../../../packages/contracts/index'
-import { buildRecords, inspectRecordsWorkbook, RecordsError, reviewAllocation } from '../../../packages/adapters/records'
+import { buildRecords, hashIdentityDigits, inspectRecordsWorkbook, RecordsError, reviewAllocation } from '../../../packages/adapters/records'
 import type { InputFile } from '../../../packages/adapters/index'
 import villages from '../../../templates/villages.json' with { type: 'json' }
 import { audit, fail, hash, now, type Dashboard, type User } from './model'
@@ -185,9 +185,15 @@ export class RecordsService {
       if (filters.some(([column, value]) => text(row.v[column] ?? null).toLowerCase() !== value.toLowerCase())) return false
       if (!terms.length) return true
       const haystack = [row.k, row.u, unitNames.get(row.u) ?? '', ...entity.title.map(column => text(row.v[column] ?? null)), ...searchable.map(column => text(row.v[column] ?? null))].join(' ').toLowerCase()
-      // Masked numbers only match on the full value, so partial guesses cannot reveal digits.
+      // Masked numbers (NIK, No KK, dll.) disimpan sebagai hash SHA-256 di `row.h`, sehingga hanya cocok dengan nilai penuh.
       const identities = masked.flatMap(column => text(row.v[column] ?? null).split(/[,;|]/).map(part => part.replace(/\D/g, '')))
-      return terms.every(term => haystack.includes(term) || (term.replace(/\D/g, '').length >= 8 && identities.some(digits => scope.manage ? digits.includes(term.replace(/\D/g, '')) : digits === term.replace(/\D/g, ''))))
+      return terms.every(term => {
+        if (haystack.includes(term)) return true
+        const termDigits = term.replace(/\D/g, '')
+        if (termDigits.length < 8) return false
+        if (row.h?.includes(hashIdentityDigits(termDigits))) return true
+        return identities.some(digits => scope.manage ? digits.includes(termDigits) : digits === termDigits)
+      })
     })
     // Most connected first: rows linked to more kinds of data, then to more records; unlinked rows last.
     const scores = new Map(rows.map(row => [row.k, linkScore(entity, row, index)]))

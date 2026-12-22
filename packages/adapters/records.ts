@@ -1,8 +1,14 @@
+import { createHmac } from 'node:crypto'
 import * as xlsx from 'xlsx'
 import {
-  unassignedUnit, type AllocationMapping, type AllocationReview, type AllocationReviewRow, type AllocationRole,
+  maskIdentity, unassignedUnit, type AllocationMapping, type AllocationReview, type AllocationReviewRow, type AllocationRole,
   type RecordEntity, type RecordField, type RecordPartition, type RecordSchema, type RecordUnit, type RecordValue, type StoredRecord,
 } from '../contracts/records'
+
+export function hashIdentityDigits(digits: string): string {
+  const pepper = process.env.IDENTITY_HASH_PEPPER || 'pansus-bps-1300-identity-v1'
+  return createHmac('sha256', pepper).update(digits).digest('hex')
+}
 import type { InputFile } from './index'
 
 export class RecordsError extends Error {}
@@ -126,6 +132,7 @@ export function buildRecords(file: InputFile, schema: RecordSchema) {
     const columns = keep.map(column => [column, index(column)] as const)
     const key = index(entity.key), unit = entity.unit ? index(entity.unit) : -1
     const numeric = new Set(entity.fields.filter(field => field.type === 'number').map(field => field.column))
+    const maskedCols = new Set(entity.fields.filter(field => field.type === 'masked').map(field => field.column))
     const rows = new Map<string, StoredRecord>()
     const geo = (pattern: RegExp) => sheet.headers.findIndex(header => pattern.test(header.trim()))
     const [subdistrictAt, villageAt, slsAt, subAt] = [geo(/^kecamatan$/i), geo(/^(desa|kelurahan|desa\/kelurahan|nagari)$/i), geo(/^(sls|nama[ _]sls)$/i), geo(/^sub[ _]?sls$/i)]
@@ -137,12 +144,27 @@ export function buildRecords(file: InputFile, schema: RecordSchema) {
         const at = (index: number) => index >= 0 ? asText(row[index]) : ''
         unitInfo.set(code, { subdistrict: at(subdistrictAt), village: at(villageAt), name: at(slsAt) + (at(subAt) ? ` · ${at(subAt)}` : '') })
       }
+      const identityHashes = new Set<string>()
+      const values = Object.fromEntries(columns.map(([column, position]) => {
+        const value = row[position]
+        if (value === null) return [column, null]
+        if (maskedCols.has(column)) {
+          const rawStr = typeof value === 'number' ? asText(value) : String(value)
+          for (const part of rawStr.split(/\s*[,;|]\s*/)) {
+            const digits = part.replace(/\D/g, '')
+            if (digits.length >= 8 && !/^(\d)\1+$/.test(digits) && !/^0+$/.test(digits)) {
+              identityHashes.add(hashIdentityDigits(digits))
+            }
+          }
+          // Jangan pernah simpan NIK/No KK mentah di database: simpan bentuk tersamar + hash SHA-256 terpisah di `h`.
+          return [column, maskIdentity(rawStr)]
+        }
+        return [column, numeric.has(column) && typeof value !== 'number' ? Number(String(value).replace(',', '.')) : typeof value === 'number' && !numeric.has(column) ? asText(value) : value]
+      }))
       rows.set(id, {
         k: id, u: isUnitCode(code) ? code : unassignedUnit, own: true,
-        v: Object.fromEntries(columns.map(([column, position]) => {
-          const value = row[position]
-          return [column, value === null ? null : numeric.has(column) && typeof value !== 'number' ? Number(String(value).replace(',', '.')) : typeof value === 'number' && !numeric.has(column) ? asText(value) : value]
-        })),
+        v: values,
+        ...(identityHashes.size ? { h: [...identityHashes] } : {}),
       })
     }
     tables.set(entity.id, rows)

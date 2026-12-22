@@ -35,7 +35,7 @@ export type RecordEntity = z.infer<typeof recordEntitySchema>
 export type RecordSchema = z.infer<typeof recordSchemaSchema>
 
 export type RecordValue = string | number | null
-export type StoredRecord = { k: string; u: string; v: Record<string, RecordValue>; own: boolean }
+export type StoredRecord = { k: string; u: string; v: Record<string, RecordValue>; h?: string[]; own: boolean }
 export type RecordPartition = Record<string, StoredRecord[]>
 export type RecordUnit = { code: string; name: string; village: string; subdistrict: string; counts: Record<string, number> }
 export type RecordsMeta = {
@@ -96,7 +96,9 @@ export const clientAccessActions = ['open_record', 'notice_ack', 'screenshot_key
 
 export function maskIdentity(value: RecordValue): RecordValue {
   if (value === null || value === '') return value
-  return String(value).split(/\s*[,;|]\s*/).map(part => {
+  const str = String(value)
+  if (str.includes('•')) return str
+  return str.split(/\s*[,;|]\s*/).map(part => {
     const digits = part.replace(/\D/g, '')
     if (digits.length < 8 || /^(\d)\1+$/.test(digits) || /^0+$/.test(digits)) return '••••'
     return digits.slice(0, 4) + '•'.repeat(Math.max(4, digits.length - 6)) + digits.slice(-2)

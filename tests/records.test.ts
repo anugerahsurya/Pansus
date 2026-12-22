@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { Algorithm, hash } from '@node-rs/argon2'
 import * as xlsx from 'xlsx'
 import { Monitoring } from '../apps/api/src/monitoring'
@@ -73,6 +74,9 @@ test('data rincian hanya terbuka sesuai alokasi Sub-SLS dan setiap akses tercata
   await assert.rejects(service.save(kab, id, workbook(), schema, { date: '2026-12-22', time: '09:00' }, 'salah-sandi', { ip: 'test' }), { status: 401 })
   const saved = await service.save(kab, id, workbook(), schema satisfies RecordSchema, { date: '2026-12-22', time: '09:00' }, password, { ip: 'test' })
   assert.equal(saved.units, 3)
+  const storedRaw = Buffer.concat([...objects.values()].map(buf => gunzipSync(buf))).toString('utf8')
+  assert.ok(!storedRaw.includes('1309000000000011'), 'NIK mentah tidak boleh tersimpan di database/storage')
+  assert.ok(!storedRaw.includes('1309000000000101'), 'No KK mentah tidak boleh tersimpan di database/storage')
 
   const review = await service.reviewAllocation(kab, id, allocationFile(), {})
   assert.equal(review.mapping.columns.email, 8)

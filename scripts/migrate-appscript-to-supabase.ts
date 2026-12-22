@@ -58,6 +58,8 @@ async function main() {
 
     await client.query('BEGIN')
     let migratedRecords = 0
+    let migratedUsers = 0
+    let migratedDashboards = 0
     let migratedLogs = 0
     for (const [key, raw] of payload.entries) {
       if (key === '_serialization') continue
@@ -75,6 +77,8 @@ async function main() {
           [key, JSON.stringify(parsed)],
         )
         migratedRecords++
+        if (key.startsWith('user:')) migratedUsers++
+        if (key.startsWith('dashboard:')) migratedDashboards++
       }
     }
     const revNum = Number(payload.revision) || 1
@@ -83,7 +87,7 @@ async function main() {
       [JSON.stringify(revNum)],
     )
     await client.query('COMMIT')
-    console.log(`3. Migrasi selesai! ${migratedRecords} record + ${migratedLogs} access log berhasil ditulis ke Supabase.`)
+    console.log(`3. Migrasi selesai! ${migratedRecords} record (${migratedUsers} akun terdaftar, ${migratedDashboards} dashboard) + ${migratedLogs} access log berhasil ditulis ke Supabase.`)
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})
     throw err
