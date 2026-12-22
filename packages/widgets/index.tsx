@@ -8,6 +8,7 @@ import { aggregate, delta, evaluateCardFilter, evaluateCardFormula, indicator, i
 import { pesPace, pesRegions } from '../../templates/regions'
 import { api, conditionDate, fmt, pct, type Sorts } from '../../apps/web/src/api'
 import { villageGroups } from './village-groups'
+import { Select } from '../../apps/web/src/select'
 import { SUMBAR_DISTRICTS, SUMBAR_MAP_VIEWBOX } from './sumbar-map'
 
 const stateColors = ['var(--report-series-3, var(--bps-orange))', 'var(--report-series-4, var(--bps-sky))', 'var(--report-series-2, var(--bps-green))', 'var(--report-accent, var(--brand))', 'var(--report-deep, var(--brand-dark))']
@@ -756,7 +757,8 @@ function Collection({ reports, print }: { reports: CollectionReport[]; print: bo
   const [selected, setSelected] = useState(reports.length - 1)
   const status = (value: boolean | null) => value == null ? '—' : value ? 'Sudah' : 'Belum'
   return <div className="collections">
-    {!print && <label className="check">Kondisi pengumpulan <select value={selected} onChange={event => setSelected(Number(event.target.value))}>{reports.map((report, index) => <option value={index} key={index}>{conditionDate(report.date)}{report.time && ` · ${report.time} WIB`}</option>)}</select></label>}
+    {!print && <div className="check condition-select"><span>Kondisi pengumpulan</span> <Select className="react-select-inline" ariaLabel="Kondisi pengumpulan" value={String(selected)} onChange={next => setSelected(Number(next))}
+      options={reports.map((report, index) => ({ value: String(index), label: `${conditionDate(report.date)}${report.time ? ` · ${report.time} WIB` : ''}` }))} /></div>}
     {(print ? reports : reports.slice(selected, selected + 1)).map(report => <div className="table-scroll" key={`${report.date}-${report.time}`}>
       {print && <p className="collection-label">{conditionDate(report.date)}{report.time && ` · ${report.time} WIB`}</p>}
       <table><thead><tr><th scope="col">Kabupaten / Kota</th><th scope="col">Backup</th><th scope="col">Split</th><th scope="col">Diterima</th></tr></thead>
@@ -1158,13 +1160,13 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     {!print && categoryFilters.length > 0 && <div className="table-category-filters" role="group" aria-label={`Filter kolom kategorik pada ${dataset.label}`}>
       {categoryFilters.map(filter => {
         const selected = colFilters[filter.id] ?? ''
-        return <label key={filter.id} className={selected ? 'category-filter active' : 'category-filter'}>
+        return <div key={filter.id} className={selected ? 'category-filter active' : 'category-filter'}>
           <span>{filter.label}</span>
-          <select
-            aria-label={`Filter ${filter.label}`}
+          <Select
+            ariaLabel={`Filter ${filter.label}`}
             value={selected}
-            onChange={event => {
-              const next = event.target.value
+            options={[{ value: '', label: `Semua (${filter.options.length})` }, ...filter.options.map(opt => ({ value: opt.key, label: `${opt.label} (${opt.count})` }))]}
+            onChange={next => {
               setColFilters(current => {
                 const copy = { ...current }
                 if (next) copy[filter.id] = next
@@ -1172,11 +1174,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                 return copy
               })
             }}
-          >
-            <option value="">Semua ({filter.options.length})</option>
-            {filter.options.map(opt => <option key={opt.key} value={opt.key}>{opt.label} ({opt.count})</option>)}
-          </select>
-        </label>
+          />
+        </div>
       })}
       {activeColFilters.length > 0 && <button type="button" className="text-button category-filter-reset" onClick={() => setColFilters({})}>Reset filter</button>}
     </div>}
@@ -1187,10 +1186,8 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           {progressBands[key]} ({grouped.counts[key]})
         </button>)}
       </div>
-      <label className="progress-filter-select">Kelompok progres<select aria-label="Kelompok progres" value={band} onChange={event => setBand(event.target.value as ProgressBand | 'all')}>
-        <option value="all">Semua ({data.rows.length})</option>
-        {bandKeys.map(key => <option value={key} key={key}>{progressBands[key]} ({grouped.counts[key]})</option>)}
-      </select></label>
+      <div className="progress-filter-select"><span>Kelompok progres</span><Select ariaLabel="Kelompok progres" value={band} onChange={next => setBand(next as ProgressBand | 'all')}
+        options={[{ value: 'all', label: `Semua (${data.rows.length})` }, ...bandKeys.map(key => ({ value: key, label: `${progressBands[key]} (${grouped.counts[key]})` }))]} /></div>
     </>}
     {rlSchedule && <div className="table-legend-bar" role="note">
       <span><strong>Angka</strong> = jumlah dokumen</span>

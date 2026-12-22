@@ -155,6 +155,16 @@ export function Members() {
   return <MemberDirectory user={user} />
 }
 
+const roleDescriptions: Record<Role, string> = {
+  developer: 'Akses penuh, termasuk mengubah peran akun lain.',
+  superadmin: 'Mengelola semua dashboard dan pengguna sesuai izin satker.',
+  admin: 'Membuat dan mengelola dashboard tingkat provinsi, tanpa mengelola akun.',
+  kabadmin: 'Mengelola dashboard miliknya atau yang diserahkan kepadanya, serta akun petugas di kabupaten/kotanya.',
+  operator: 'Memperbarui data pada dashboard yang ditugaskan.',
+  petugas: 'Hanya melihat data rincian Sub-SLS yang dialokasikan. NIK dan No. KK disamarkan.',
+  reader: 'Membaca dashboard yang dibagikan kepadanya.',
+}
+
 function MemberDirectory({ user }: { user: Account }) {
   const [query] = useSearchParams()
   const manageRoles = user.permissions.roles && query.get('tab') === 'peran'
@@ -191,22 +201,34 @@ function MemberDirectory({ user }: { user: Account }) {
     {notice && <Alert tone={notice.error ? 'error' : 'success'}>{notice.message}</Alert>}
     {loading && !data && <Loading />}
     {data && <div className="studio-grid profile-grid">
-      {!manageRoles && <section className="panel studio-panel">
-        <div className="panel-heading"><h2>Tambah pengguna</h2></div>
-        <form className="form-stack" onSubmit={event => {
+      {!manageRoles && <section className="panel studio-panel member-add">
+        <div className="panel-heading"><div><h2>Tambah pengguna</h2><p>Akun langsung aktif. Sampaikan kata sandi awal secara pribadi dan minta pengguna menggantinya.</p></div></div>
+        <form className="form-grid member-form" onSubmit={event => {
           event.preventDefault()
           const form = event.currentTarget
           const fields = Object.fromEntries(new FormData(form))
           void submit(async () => { await api('/admin/members', 'POST', fields); form.reset() }, 'Akun pengguna dibuat.')
         }}>
-          <label>Nama<input name="name" required minLength={2} maxLength={100} /></label>
-          <label>Email<input name="email" type="email" required maxLength={100} /></label>
-          <label>Role<Select name="role" value={newRole} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setNewRole(value as MemberRole)} /></label>
-          {needsRegion && <label>Kabupaten/kota<Select name="region" value={region} placeholder="Pilih kabupaten/kota" options={regionOptions} onChange={setRegion} /></label>}
-          {user.role === 'kabadmin' && <p className="muted-text">Akun baru otomatis terikat ke {regionLabel(user.region)}.</p>}
-          <label>Kata sandi awal<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
-          <button className="button primary" disabled={saving || loading}>Tambah pengguna</button>
+          <label>Nama<input name="name" required minLength={2} maxLength={100} autoComplete="off" /></label>
+          <label>Email<input name="email" type="email" required maxLength={100} autoComplete="off" /></label>
+          <label>Role<Select name="role" ariaLabel="Role" value={newRole} options={roles.map(role => ({ value: role, label: roleLabels[role] }))} onChange={value => setNewRole(value as MemberRole)} /></label>
+          {needsRegion ? <label>Kabupaten/kota<Select name="region" ariaLabel="Kabupaten/kota" value={region} placeholder="Pilih kabupaten/kota" options={regionOptions} onChange={setRegion} /></label>
+            : <div className="member-form-note"><span>Wilayah</span><p>{user.role === 'kabadmin' ? `Terikat ke ${regionLabel(user.region)}` : 'Tidak terikat wilayah'}</p></div>}
+          <label>Kata sandi awal<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /><small className="muted-text">Minimal 12 karakter.</small></label>
+          <div className="member-form-actions"><button className="button primary" disabled={saving || loading}>Tambah pengguna</button></div>
         </form>
+      </section>}
+      {!manageRoles && <section className="panel studio-panel role-guide">
+        <div className="panel-heading"><div><h2>Peran yang dapat Anda buat</h2><p>Pilih salah satu untuk memakainya di formulir.</p></div></div>
+        <ul>
+          {roles.map(role => {
+            const count = data.members.filter(member => member.role === role).length
+            return <li key={role}><button type="button" aria-pressed={newRole === role} onClick={() => setNewRole(role)}>
+              <span className="role-guide-head"><RoleBadge role={role} /><small>{count} akun</small></span>
+              <span className="role-guide-text">{roleDescriptions[role]}</span>
+            </button></li>
+          })}
+        </ul>
       </section>}
       {manageRoles && data.policy && <section className="panel studio-panel">
         <div className="panel-heading"><div><h2>Izin Superadmin</h2><p>Berlaku untuk semua akun Superadmin di satker ini.</p></div></div>
