@@ -276,7 +276,7 @@ function extractRlDistrictMetrics(dataset: Dataset, data: DatasetData | undefine
 
 function computeScheduleTarget(conditionDateStr: string, startDate?: string, endDate?: string) {
   const start = startDate || '2026-12-16'
-  const end = endDate || '2026-12-23'
+  const end = endDate || '2026-12-25'
   const totalDays = Math.max(1, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1)
   const dailyRate = 1 / totalDays
   const diffFromStart = Math.round((Date.parse(`${conditionDateStr}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000)
