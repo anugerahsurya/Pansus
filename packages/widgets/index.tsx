@@ -909,7 +909,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
     }
     return null
   }, [report.definition, report.data, report.condition.date])
-  const columns = useMemo<ColumnDef<DataRow>[]>(() => {
+  const { diolahMetaByField, isCombinedStatusTable } = useMemo(() => {
     const parseGroup = (label: string): { group: string; label: string } | undefined => {
       const statusDot = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
       if (statusDot) return { label: statusDot[1].trim(), group: statusDot[2].trim() }
@@ -920,30 +920,88 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       return undefined
     }
     const allFields = dataset.fields.filter(f => f.public && f.enabled !== false)
+    const metaMap = new Map<string, {
+      totalField?: Field
+      openField?: Field
+      draftField?: Field
+      rejectField?: Field
+    }>()
+    for (const id of widget.fields ?? []) {
+      const field = dataset.fields.find(item => item.id === id)
+      const rawLabel = field?.label ?? id
+      const isDiolahCol = /\bdiolah\b/i.test(rawLabel) || /selain\s*open/i.test(rawLabel)
+      if (!isDiolahCol) continue
+      const groupName = parseGroup(rawLabel)?.group
+      const siblingFields = groupName
+        ? allFields.filter(f => parseGroup(f.label)?.group?.toLowerCase() === groupName.toLowerCase())
+        : allFields
+      metaMap.set(id, {
+        totalField: siblingFields.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label)),
+        openField: siblingFields.find(f => /\bopen\b/i.test(f.label)),
+        draftField: siblingFields.find(f => /\bdraft?\b/i.test(f.label)),
+        rejectField: siblingFields.find(f => /\breject/i.test(f.label)),
+      })
+    }
+    return {
+      diolahMetaByField: metaMap,
+      isCombinedStatusTable: metaMap.size >= 2 || (Boolean(dataset.join) && metaMap.size >= 1),
+    }
+  }, [dataset.fields, dataset.join, widget.fields])
+  const computeDiolah = (rowVals: Record<string, Value>, fieldId: string) => {
+    const meta = diolahMetaByField.get(fieldId)
+    const raw = Number(rowVals[fieldId]) || 0
+    if (!meta) return { done: raw, tot: 0, ratio: null as number | null }
+    const o = meta.openField ? (Number(rowVals[meta.openField.id]) || 0) : 0
+    const d = meta.draftField ? (Number(rowVals[meta.draftField.id]) || 0) : 0
+    const rej = meta.rejectField ? (Number(rowVals[meta.rejectField.id]) || 0) : 0
+    const rawTot = meta.totalField ? (Number(rowVals[meta.totalField.id]) || 0) : 0
+    const tot = rawTot > 0 ? rawTot : (o + d + rej + raw)
+    const hasSisaFields = Boolean(meta.openField || meta.draftField || meta.rejectField)
+    // Mekanisme FASIH: DIOLAH = assignment telah di-submit selain Rejected (Submitted/Approved/Completed/Edited/Revoked)
+    // = Total Assignment − SISA (OPEN + DRAFT + Rejected)
+    const done = tot > 0 && hasSisaFields ? Math.max(0, tot - o - d - rej) : raw
+    return { done, tot, ratio: tot > 0 ? done / tot : null }
+  }
+  const isRowAllComplete = (row: DataRow): boolean => {
+    if (!isCombinedStatusTable || diolahMetaByField.size === 0) return false
+    let checked = 0
+    for (const fieldId of diolahMetaByField.keys()) {
+      const { done, tot } = computeDiolah(row.values, fieldId)
+      if (tot <= 0) continue
+      checked++
+      if (done < tot) return false
+    }
+    return checked > 0
+  }
+  const columns = useMemo<ColumnDef<DataRow>[]>(() => {
+    const parseGroup = (label: string): { group: string; label: string } | undefined => {
+      const statusDot = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
+      if (statusDot) return { label: statusDot[1].trim(), group: statusDot[2].trim() }
+      const dot = label.match(/^(.+?)\s*·\s*(.+)$/)
+      if (dot) return { label: dot[1].trim(), group: dot[2].trim() }
+      const unitSuffix = label.match(/^(Open|Draft|Submit|Reject|Diolah|Total|Capaian|Persentase)\s+(Usaha|Individu|Keluarga)$/i)
+      if (unitSuffix) return { label: unitSuffix[1].trim(), group: unitSuffix[2].trim() }
+      return undefined
+    }
     const leafDefs = (widget.fields ?? []).map(id => {
       const field = dataset.fields.find(item => item.id === id)
       const rawLabel = field?.label ?? id
       const parsed = parseGroup(rawLabel)
-      const isDiolahCol = /\bdiolah\b/i.test(rawLabel) || /selain\s*open/i.test(rawLabel)
-      const groupName = parsed?.group
-      const siblingFields = groupName
-        ? allFields.filter(f => parseGroup(f.label)?.group?.toLowerCase() === groupName.toLowerCase())
-        : allFields
-      const siblingTotalField = isDiolahCol ? siblingFields.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label)) : undefined
-      const siblingOpenField = isDiolahCol ? siblingFields.find(f => /\bopen\b/i.test(f.label)) : undefined
-      const siblingDraftField = isDiolahCol ? siblingFields.find(f => /\bdraft?\b/i.test(f.label)) : undefined
-      const siblingRejectField = isDiolahCol ? siblingFields.find(f => /\breject\b/i.test(f.label)) : undefined
+      const isDiolahCol = diolahMetaByField.has(id)
+      const useFasihDiolah = isCombinedStatusTable && isDiolahCol
       const def: ColumnDef<DataRow> = {
         id,
         header: () => {
           const labelText = parsed ? parsed.label : rawLabel
           if (isDiolahCol && rlSchedule) {
-            const tip = 'Jumlah = dokumen selain Open & Draft · % = proporsi terhadap Total · ▲▼ = perubahan dibanding periode sebelumnya'
+            const tip = useFasihDiolah
+              ? 'DIOLAH = assignment telah di-submit selain Rejected (Submitted/Approved/Completed/Edited/Revoked), dihitung dari Total − (Open + Draft + Rejected) · % = proporsi terhadap Total · ▲▼ = perubahan dibanding periode sebelumnya'
+              : 'Jumlah = dokumen selain Open & Draft · % = proporsi terhadap Total · ▲▼ = perubahan dibanding periode sebelumnya'
             return <span className="th-with-info">{labelText}<span className="th-info-icon" title={tip} aria-label={tip}>i</span></span>
           }
           return labelText
         },
-        accessorFn: (row: DataRow) => row.values[id],
+        accessorFn: (row: DataRow) => useFasihDiolah ? computeDiolah(row.values, id).done : row.values[id],
         cell: (context: { getValue: () => unknown; row: { original: DataRow } }) => {
           const val = context.getValue() as Value
           const tones = badgeTones.get(id)
@@ -978,16 +1036,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
             if (field?.unit === 'percent') {
               ratio = val
             } else if (isDiolahCol) {
-              const rowVals = context.row.original.values
-              const o = siblingOpenField ? (Number(rowVals[siblingOpenField.id]) || 0) : 0
-              const d = siblingDraftField ? (Number(rowVals[siblingDraftField.id]) || 0) : 0
-              const rej = siblingRejectField ? (Number(rowVals[siblingRejectField.id]) || 0) : 0
-              let tot = siblingTotalField ? (Number(rowVals[siblingTotalField.id]) || 0) : 0
-              if (tot <= 0) tot = o + d + rej + val
-              const effectiveDone = tot > 0 && (siblingOpenField || siblingDraftField || siblingRejectField)
-                ? Math.max(0, tot - o - (d + rej))
-                : val
-              if (tot > 0) ratio = effectiveDone / tot
+              ratio = computeDiolah(context.row.original.values, id).ratio
             }
             if (ratio != null) {
               const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
@@ -999,7 +1048,10 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
           const showDelta = widget.deltaFields ? widget.deltaFields.includes(id) : true
           let deltaNode: ReactNode = null
           if (showDelta && field && ['count', 'number', 'percent'].includes(field.unit) && typeof val === 'number') {
-            const prev = baselineByCode.get(context.row.original.code)?.values[id]
+            const prevRow = baselineByCode.get(context.row.original.code)
+            const prev = prevRow
+              ? (useFasihDiolah ? computeDiolah(prevRow.values, id).done : prevRow.values[id])
+              : undefined
             if (typeof prev === 'number' && Number.isFinite(prev)) {
               const diff = val - prev
               if (Math.abs(diff) > 1e-6) {
@@ -1088,9 +1140,19 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       ...groupedFields,
       ...(print && group ? [{ id: 'progress_band', header: 'Kelompok progres', accessorFn: (row: DataRow) => progressBands[grouped.bands.get(row.code) ?? 'unknown'] }] : []),
     ]
-  }, [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones, report.baselineCondition])
+  }, [widget.fields, widget.deltaFields, dataset.fields, grouped, group, areaHeader, print, baselineByCode, badgeTones, report.baselineCondition, diolahMetaByField, isCombinedStatusTable, rlSchedule])
   const rows = useMemo(() => {
-    const sorted = (rows: DataRow[]) => sort ? sortRows(rows, sort.field, sort.reverse) : rows
+    const sorted = (rows: DataRow[]) => {
+      if (!sort) return rows
+      if (isCombinedStatusTable && diolahMetaByField.has(sort.field)) {
+        return [...rows].sort((a, b) => {
+          const av = computeDiolah(a.values, sort.field).done
+          const bv = computeDiolah(b.values, sort.field).done
+          return sort.reverse ? bv - av : av - bv
+        })
+      }
+      return sortRows(rows, sort.field, sort.reverse)
+    }
     if (villages) return sorted(villages.parents).flatMap(parent => term || expanded.has(parent.code)
       ? [parent, ...sorted(villages.children.get(parent.code)!)] : [parent])
     const matches = (row: DataRow) => [row.name, row.code, row.village?.name, row.village?.subdistrict].join(' ').toLocaleLowerCase('id-ID').includes(term)
@@ -1102,7 +1164,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       return [row, ...visit(filtered)]
     })
     return visit(band === 'all' || !group || print ? selected : selected.filter(row => grouped.bands.get(row.code) === band))
-  }, [filteredBaseRows, data.detail, term, sort, print, children, fetched, expanded, band, group, grouped, villages])
+  }, [filteredBaseRows, data.detail, term, sort, print, children, fetched, expanded, band, group, grouped, villages, isCombinedStatusTable, diolahMetaByField])
   const visibleCount = villages ? [...villages.children.values()].reduce((total, rows) => total + rows.length, 0) : rows.filter(row => !row.parent).length
   const [pageChoice, setPageChoice] = useState<{ rows: typeof rows; index: number }>()
   const pageSize = print ? 40 : 30
@@ -1130,7 +1192,9 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         }
       }
       for (const field of selectedFields) {
-        const raw = row.values[field.id]
+        const raw = isCombinedStatusTable && diolahMetaByField.has(field.id)
+          ? computeDiolah(row.values, field.id).done
+          : row.values[field.id]
         if (raw == null) { record[field.label] = ''; continue }
         if (field.unit === 'percent' && typeof raw === 'number') {
           record[field.label] = Number((raw * 100).toFixed(2))
@@ -1195,6 +1259,10 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
       <span>Progres (min. <strong>{pct1.format(rlSchedule.cumulativeTarget)}</strong>): <span className="pct-badge is-above">&gt; min</span> <span className="pct-badge is-equal">= min</span> <span className="pct-badge is-below">&lt; min</span></span>
       <span aria-hidden="true">·</span>
       <span><span className="delta-chip is-up">▲</span><span className="delta-chip is-down">▼</span> = perubahan dibanding {report.baselineCondition ? `${conditionDate(report.baselineCondition.date)} ${report.baselineCondition.time} WIB` : 'kemarin'}</span>
+      {isCombinedStatusTable && <>
+        <span aria-hidden="true">·</span>
+        <span><span className="complete-row-badge">✓ 100%</span> = semua status selesai 100%</span>
+      </>}
     </div>}
     {error && <p className="empty-inline" role="alert">{error}</p>}
     <div className={people && !print ? 'table-scroll person-table-scroll' : 'table-scroll'} tabIndex={print ? undefined : 0} aria-label={`Tabel ${dataset.label}`} role={print ? undefined : 'region'}><table className={rlSchedule ? 'monitoring-table' : undefined}>
@@ -1217,9 +1285,11 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         const villageRows = villages?.children.get(row.id)
         const open = expanded.has(row.id)
         const name = row.original.name
+        const allComplete = isRowAllComplete(row.original)
         const villageLabel = villageRows && <span className="village-info"><b>{name}</b><small>{row.original.village?.subdistrict && `${row.original.village.subdistrict} · `}{row.id} · {villageRows.length} Sub-SLS</small></span>
         const indent = subSls && row.original.parent ? 27 : (row.id.split('/').length - 1) * 11
-        return <tr key={row.id} className={villageRows ? 'village-row' : row.original.parent ? 'child-row' : undefined}>{row.getVisibleCells().map((cell, index) => index === 0 ? <th scope="row" key={cell.id}>
+        const rowClass = [villageRows ? 'village-row' : row.original.parent ? 'child-row' : '', allComplete ? 'row-all-complete' : ''].filter(Boolean).join(' ') || undefined
+        return <tr key={row.id} className={rowClass}>{row.getVisibleCells().map((cell, index) => index === 0 ? <th scope="row" key={cell.id}>
           {villageRows ? (term ? villageLabel : <button type="button" className="village-disclosure" aria-expanded={open} aria-label={`${open ? 'Ciutkan' : 'Buka rincian'} ${name}`} onClick={() => void expand(row.id)}>
             {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}{villageLabel}
           </button>) : <span className={subSls ? 'region-name sub-sls-name' : 'region-name'} style={{ paddingInlineStart: people ? undefined : `${indent}px` }}>
@@ -1235,7 +1305,7 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
                 const compact = items.length > 2 ? `${items.slice(0, 2).join(', ')} (+${items.length - 2} lainnya)` : subText
                 return <span className="stacked-identity"><strong>{name}</strong><small title={subText}>{compact}</small></span>
               }
-              return <><span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}</>
+              return <><span>{name}</span>{!people && (!subSls || name !== row.id) && <small>{row.id}</small>}{allComplete && <span className="complete-row-badge" title="Seluruh status pada tabel gabungan telah mencapai 100%">✓ 100%</span>}</>
             })()}
           </span>}
         </th> : <td key={cell.id} className={numericColumns.has(cell.column.id) ? 'num' : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
@@ -1244,77 +1314,73 @@ function AreaTable({ widget, dataset, report, print, sort, onSort, page, village
         const field = dataset.fields.find(field => field.id === id)
         const result = aggregate(data, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset)
         const unit = widget.provinceFooter?.rules[id]?.op === 'ratioOfSums' ? 'percent' : field?.unit
-        const formattedFooter = shown(result.value, unit)
-        let footerBadge: ReactNode = null
+        const isDiolahCol = diolahMetaByField.has(id)
+        const useFasihDiolah = isCombinedStatusTable && isDiolahCol
+        let displayFooterVal = result.value
+        let footerRatio: number | null = null
+        let footerBaseVal: number | null = null
         if (rlSchedule && typeof result.value === 'number' && Number.isFinite(result.value)) {
-          let ratio: number | null = null
-          const rawLabel = field?.label ?? id
-          const isDiolahCol = /\bdiolah\b/i.test(rawLabel) || /selain\s*open/i.test(rawLabel)
           if (unit === 'percent') {
-            ratio = result.value
+            footerRatio = result.value
           } else if (isDiolahCol) {
-            const parseGroupLabel = (label: string) => {
-              const s = label.match(/^(.+?)\s*·\s*Status\s+(.+)$/i)
-              if (s) return s[2].trim()
-              const d = label.match(/^(.+?)\s*·\s*(.+)$/)
-              if (d) return d[2].trim()
-              const u = label.match(/^(Open|Draft|Submit|Reject|Diolah|Total|Capaian|Persentase)\s+(Usaha|Individu|Keluarga)$/i)
-              if (u) return u[2].trim()
-              return undefined
-            }
-            const gName = parseGroupLabel(rawLabel)
-            const pubFields = dataset.fields.filter(f => f.public && f.enabled !== false)
-            const sibs = gName ? pubFields.filter(f => parseGroupLabel(f.label)?.toLowerCase() === gName.toLowerCase()) : pubFields
-            const totF = sibs.find(f => /\btotal\b|\btarget\b|\bassignment\b/i.test(f.label))
-            const openF = sibs.find(f => /\bopen\b/i.test(f.label))
-            const draftF = sibs.find(f => /\bdraft?\b/i.test(f.label))
-            const rejectF = sibs.find(f => /\breject\b/i.test(f.label))
             let totSum = 0
             let doneSum = 0
             for (const r of data.rows) {
-              const diolahVal = Number(r.values[id]) || 0
-              const o = openF ? (Number(r.values[openF.id]) || 0) : 0
-              const d = draftF ? (Number(r.values[draftF.id]) || 0) : 0
-              const rej = rejectF ? (Number(r.values[rejectF.id]) || 0) : 0
-              const rowTot = totF ? (Number(r.values[totF.id]) || 0) : 0
-              const effTot = rowTot > 0 ? rowTot : (o + d + rej + diolahVal)
-              totSum += effTot
-              doneSum += (openF || draftF || rejectF) ? Math.max(0, effTot - o - (d + rej)) : diolahVal
+              const { done, tot } = computeDiolah(r.values, id)
+              totSum += tot
+              doneSum += done
             }
-            if (totSum > 0) ratio = doneSum / totSum
-          }
-          if (ratio != null) {
-            const status = progressTargetStatus(ratio, rlSchedule.cumulativeTarget)
-            const statusLabel = status === 'above' ? 'Di atas target' : status === 'equal' ? 'Sama dengan target' : 'Di bawah target'
-            const tip = `${pct1.format(ratio)} dari Total · ${statusLabel} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
-            const baseData = report.baseline?.[dataset.id]
-            const baseAgg = baseData ? aggregate(baseData, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset) : null
-            const baseVal = typeof baseAgg?.value === 'number' && Number.isFinite(baseAgg.value) ? baseAgg.value : null
-            const diff = baseVal != null ? result.value - baseVal : null
-            const deltaText = diff != null && Math.abs(diff) > 1e-6
-              ? (unit === 'percent' ? `${diff > 0 ? '+' : '−'}${deltaFmt.format(Math.abs(diff) * 100)} pp` : `${diff > 0 ? '+' : '−'}${fmt.format(Math.abs(diff))}`)
-              : null
-            footerBadge = <div className="diolah-cell" title={tip}>
-              <div className="diolah-main">
-                <strong className="diolah-count">{formattedFooter}</strong>
-                {unit !== 'percent' && <span className={`pct-badge is-${status}`}>{pct1.format(ratio)}</span>}
-              </div>
-              <div className="diolah-delta">
-                {deltaText
-                  ? <span className={`delta-chip ${diff! > 0 ? 'is-up' : 'is-down'}`}><span aria-hidden="true">{diff! > 0 ? '▲' : '▼'}</span> {deltaText}</span>
-                  : <span className="delta-chip is-flat" title="Tidak ada perubahan / belum ada pembanding">–</span>}
-              </div>
-            </div>
+            if (useFasihDiolah) displayFooterVal = doneSum
+            if (totSum > 0) footerRatio = doneSum / totSum
+            if (useFasihDiolah) {
+              const baseRows = report.baseline?.[dataset.id]?.rows
+              if (baseRows?.length) {
+                let prevDoneSum = 0
+                for (const r of baseRows) prevDoneSum += computeDiolah(r.values, id).done
+                footerBaseVal = prevDoneSum
+              }
+            }
           }
         }
-        const isZeroFooter = typeof result.value === 'number' && result.value === 0
+        const formattedFooter = shown(displayFooterVal, unit)
+        let footerBadge: ReactNode = null
+        if (rlSchedule && footerRatio != null && typeof displayFooterVal === 'number' && Number.isFinite(displayFooterVal)) {
+          const status = progressTargetStatus(footerRatio, rlSchedule.cumulativeTarget)
+          const statusLabel = status === 'above' ? 'Di atas target' : status === 'equal' ? 'Sama dengan target' : 'Di bawah target'
+          const tip = `${pct1.format(footerRatio)} dari Total · ${statusLabel} kumulatif Hari ke-${rlSchedule.elapsedDays} (${pct1.format(rlSchedule.cumulativeTarget)})`
+          let baseVal = footerBaseVal
+          if (baseVal == null && !useFasihDiolah) {
+            const baseData = report.baseline?.[dataset.id]
+            const baseAgg = baseData ? aggregate(baseData, id, widget.provinceFooter?.rules[id] ?? { op: field?.unit === 'count' ? 'sum' : 'none' }, dataset) : null
+            baseVal = typeof baseAgg?.value === 'number' && Number.isFinite(baseAgg.value) ? baseAgg.value : null
+          }
+          const diff = baseVal != null ? displayFooterVal - baseVal : null
+          const deltaText = diff != null && Math.abs(diff) > 1e-6
+            ? (unit === 'percent' ? `${diff > 0 ? '+' : '−'}${deltaFmt.format(Math.abs(diff) * 100)} pp` : `${diff > 0 ? '+' : '−'}${fmt.format(Math.abs(diff))}`)
+            : null
+          footerBadge = <div className="diolah-cell" title={tip}>
+            <div className="diolah-main">
+              <strong className="diolah-count">{formattedFooter}</strong>
+              {unit !== 'percent' && <span className={`pct-badge is-${status}`}>{pct1.format(footerRatio)}</span>}
+            </div>
+            <div className="diolah-delta">
+              {deltaText
+                ? <span className={`delta-chip ${diff! > 0 ? 'is-up' : 'is-down'}`}><span aria-hidden="true">{diff! > 0 ? '▲' : '▼'}</span> {deltaText}</span>
+                : <span className="delta-chip is-flat" title="Tidak ada perubahan / belum ada pembanding">–</span>}
+            </div>
+          </div>
+        }
+        const isZeroFooter = typeof displayFooterVal === 'number' && displayFooterVal === 0
         return <td key={id} className={numericColumns.has(id) ? 'num' : undefined} title={result.reason ?? `${result.coverage} dari ${data.rows.length} ${entity}`}>
           {footerBadge ?? (isZeroFooter ? <span className="val-zero">{formattedFooter}</span> : formattedFooter)}
           {print && result.reason && <small>{result.reason}</small>}
         </td>
       })}</tr></tfoot>}
     </table></div>
-    {rlSchedule && <p className="table-status-note"><strong>Keterangan status:</strong> <em>Draft</em> mencakup Draft dan Reject (termasuk Reject Admin). <em>Diolah (Selain Open &amp; Draft)</em> mencakup Submit, Approved by Admin, Completed by Admin, Edited by Admin, dan status lainnya selain Open, Draft, serta Reject.</p>}
+    {rlSchedule && (isCombinedStatusTable
+      ? <p className="table-status-note"><strong>Keterangan status (Progres Pencacahan FASIH):</strong> <em>Total (Assignment)</em> = jumlah semua assignment (semua harus di-submit) · <em>Open</em> = assignment belum diisi · <em>Draft</em> = assignment diisi dan disimpan sementara · <em>Diolah</em> = assignment telah di-submit dengan status assignment selain Rejected (<strong>Submitted / Approved / Completed / Edited / Revoked</strong>), dihitung dari <em>Total − (Open + Draft + Rejected)</em> · <em>Sisa</em> = jumlah assignment yang masih <strong>Open / Draft / Rejected</strong>. Baris yang disorot hijau (<span className="complete-row-badge">✓ 100%</span>) menandakan seluruh status pada tabel gabungan telah mencapai 100%.</p>
+      : <p className="table-status-note"><strong>Keterangan status:</strong> <em>Draft</em> mencakup Draft dan Reject (termasuk Reject Admin). <em>Diolah</em> mencakup assignment yang telah di-submit selain Rejected (Submitted, Approved, Completed, Edited, Revoked).</p>
+    )}
     {!rows.length && <p className="empty-inline">Tidak ada {entity} yang cocok. {!print && hasActiveFilters &&
       <button type="button" className="text-button" onClick={() => { setQuery(''); setBand('all'); setColFilters({}) }}>Tampilkan semua</button>}</p>}
     {paginated && <div className="result-pagination" aria-label={`Halaman ${entity}`}>
