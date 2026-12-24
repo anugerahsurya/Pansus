@@ -497,10 +497,39 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
     if (!rows.length) invalid('EMPTY_DATA', 'Tidak ada baris kabupaten/kota yang dapat dibaca.', file.name)
     return { rows }
   }
+  const isFasihStatusCsv = !pair && !isPerson && !isRecord && parsed.headers.some((header, index) => index !== key && /^(open|draft|submitted\b|rejected\b|approved\b|completed\b|edited\b|revoked\b)/i.test(header))
+  const isFasihStatusField = (field: Field) => field.unit === 'count' && (
+    statuses.some(status => status.id === field.id)
+    || /\b(open|draft|submit|reject|approve|complete|edit|revoke)\b/i.test(field.label)
+    || field.aliases.some(alias => /^(open|draft|submitted\b|rejected\b|approved\b|completed\b|edited\b|revoked\b)/i.test(normalize(alias)))
+  )
   const fields = inputFields.map(field => {
     const column = mapping.columns?.[field.id]
-    return { field, index: match(parsed.headers, column ? [column] : fieldHeaders(field), field.label, file.name, pes && !column && statuses.some(status => status.id === field.id)) }
+    const optional = (pes && !column && statuses.some(status => status.id === field.id))
+      || (isFasihStatusCsv && !column && isFasihStatusField(field))
+    return { field, index: match(parsed.headers, column ? [column] : fieldHeaders(field), field.label, file.name, optional) }
   })
+  const extraStatusRollups = new Map<string, number[]>()
+  if (isFasihStatusCsv) {
+    const mappedSet = new Set(fields.filter(item => item.index >= 0).map(item => item.index))
+    const submitTarget = fields.find(item => /\bsubmit/i.test(item.field.label) || item.field.aliases.some(a => /^submitted\b/i.test(normalize(a))))
+    const rejectTarget = fields.find(item => /\breject/i.test(item.field.label) || item.field.aliases.some(a => /^rejected\b/i.test(normalize(a))))
+    const draftTarget = fields.find(item => /\bdraft?\b/i.test(item.field.label) || item.field.aliases.some(a => /^draft\b/i.test(normalize(a))))
+    for (let i = 0; i < parsed.headers.length; i++) {
+      if (i === key || mappedSet.has(i)) continue
+      const h = parsed.headers[i]
+      if (/^(submitted|approved|completed|edited|revoked)\b/i.test(h) && submitTarget) {
+        const list = extraStatusRollups.get(submitTarget.field.id) ?? []
+        list.push(i)
+        extraStatusRollups.set(submitTarget.field.id, list)
+      } else if (/^rejected\b/i.test(h) && (rejectTarget ?? draftTarget)) {
+        const targetId = (rejectTarget ?? draftTarget)!.field.id
+        const list = extraStatusRollups.get(targetId) ?? []
+        list.push(i)
+        extraStatusRollups.set(targetId, list)
+      }
+    }
+  }
   const reportedFields = activeFields(dataset).filter(field => field.formula).map(field => ({
     field, index: match(parsed.headers, mapping.columns?.[field.id] ? [mapping.columns[field.id]] : [field.id, field.label, ...field.aliases], field.label, file.name, true),
   })).filter(field => field.index >= 0)
@@ -517,8 +546,20 @@ export function readDataset(file: InputFile, dataset: Dataset, mapping: UploadMa
     const input = cells[key]
     if (pair ? cells.every((cell, index) => normalize(cell) === parsed.headers[index]) : normalize(input) === parsed.headers[key]) continue
     const read = (field: Field, index: number, blankZero: boolean) => {
-      const corrected = repairs.get(JSON.stringify([location, parsed.headers[index]]))
-      return value(corrected ?? cells[index], field, `${location}, ${field.label}`, blankZero, corrected === undefined && percentColumns?.has(index))
+      const base = index < 0
+        ? (blankZero ? 0 : null)
+        : (() => {
+            const corrected = repairs.get(JSON.stringify([location, parsed.headers[index]]))
+            return value(corrected ?? cells[index], field, `${location}, ${field.label}`, blankZero, corrected === undefined && percentColumns?.has(index))
+          })()
+      const extras = extraStatusRollups.get(field.id)
+      if (!extras?.length) return base
+      let sum = typeof base === 'number' && Number.isFinite(base) ? base : 0
+      for (const extraIdx of extras) {
+        const extraVal = value(cells[extraIdx], field, `${location}, ${parsed.headers[extraIdx]}`, true, false)
+        if (typeof extraVal === 'number' && Number.isFinite(extraVal)) sum += extraVal
+      }
+      return sum
     }
     if (secondKey !== undefined) {
       const parts = [identityPart(input), identityPart(cells[secondKey])]
